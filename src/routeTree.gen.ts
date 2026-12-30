@@ -9,6 +9,7 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
+import { Route as JogarRouteImport } from './routes/jogar'
 import { Route as AuthRouteImport } from './routes/auth'
 import { Route as AuthenticatedRouteRouteImport } from './routes/_authenticated/route'
 import { Route as IndexRouteImport } from './routes/index'
@@ -23,6 +24,7 @@ import { Route as AuthenticatedMarketRouteImport } from './routes/_authenticated
 import { Route as AuthenticatedLineupRouteImport } from './routes/_authenticated/lineup'
 import { Route as AuthenticatedLeagueRouteImport } from './routes/_authenticated/league'
 import { Route as AuthenticatedFinancesRouteImport } from './routes/_authenticated/finances'
+import { Route as AuthenticatedEntrarEmCampoRouteImport } from './routes/_authenticated/entrar-em-campo'
 import { Route as AuthenticatedDevRouteImport } from './routes/_authenticated/dev'
 import { Route as AuthenticatedDashboardRouteImport } from './routes/_authenticated/dashboard'
 import { Route as AuthenticatedCupRouteImport } from './routes/_authenticated/cup'
@@ -33,6 +35,11 @@ import { Route as AuthenticatedArenaRouteImport } from './routes/_authenticated/
 import { Route as AuthenticatedMatchIdRouteImport } from './routes/_authenticated/match.$id'
 import { Route as AuthenticatedCreaturesIdRouteImport } from './routes/_authenticated/creatures.$id'
 
+const JogarRoute = JogarRouteImport.update({
+  id: '/jogar',
+  path: '/jogar',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AuthRoute = AuthRouteImport.update({
   id: '/auth',
   path: '/auth',
@@ -103,6 +110,12 @@ const AuthenticatedFinancesRoute = AuthenticatedFinancesRouteImport.update({
   path: '/finances',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedEntrarEmCampoRoute =
+  AuthenticatedEntrarEmCampoRouteImport.update({
+    id: '/entrar-em-campo',
+    path: '/entrar-em-campo',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedDevRoute = AuthenticatedDevRouteImport.update({
   id: '/dev',
   path: '/dev',
@@ -153,6 +166,7 @@ const AuthenticatedCreaturesIdRoute =
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/auth': typeof AuthRoute
+  '/jogar': typeof JogarRoute
   '/arena': typeof AuthenticatedArenaRoute
   '/buildings': typeof AuthenticatedBuildingsRoute
   '/career': typeof AuthenticatedCareerRoute
@@ -160,6 +174,7 @@ export interface FileRoutesByFullPath {
   '/cup': typeof AuthenticatedCupRoute
   '/dashboard': typeof AuthenticatedDashboardRoute
   '/dev': typeof AuthenticatedDevRoute
+  '/entrar-em-campo': typeof AuthenticatedEntrarEmCampoRoute
   '/finances': typeof AuthenticatedFinancesRoute
   '/league': typeof AuthenticatedLeagueRoute
   '/lineup': typeof AuthenticatedLineupRoute
@@ -177,6 +192,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/auth': typeof AuthRoute
+  '/jogar': typeof JogarRoute
   '/arena': typeof AuthenticatedArenaRoute
   '/buildings': typeof AuthenticatedBuildingsRoute
   '/career': typeof AuthenticatedCareerRoute
@@ -184,6 +200,7 @@ export interface FileRoutesByTo {
   '/cup': typeof AuthenticatedCupRoute
   '/dashboard': typeof AuthenticatedDashboardRoute
   '/dev': typeof AuthenticatedDevRoute
+  '/entrar-em-campo': typeof AuthenticatedEntrarEmCampoRoute
   '/finances': typeof AuthenticatedFinancesRoute
   '/league': typeof AuthenticatedLeagueRoute
   '/lineup': typeof AuthenticatedLineupRoute
@@ -203,6 +220,7 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/_authenticated': typeof AuthenticatedRouteRouteWithChildren
   '/auth': typeof AuthRoute
+  '/jogar': typeof JogarRoute
   '/_authenticated/arena': typeof AuthenticatedArenaRoute
   '/_authenticated/buildings': typeof AuthenticatedBuildingsRoute
   '/_authenticated/career': typeof AuthenticatedCareerRoute
@@ -210,6 +228,7 @@ export interface FileRoutesById {
   '/_authenticated/cup': typeof AuthenticatedCupRoute
   '/_authenticated/dashboard': typeof AuthenticatedDashboardRoute
   '/_authenticated/dev': typeof AuthenticatedDevRoute
+  '/_authenticated/entrar-em-campo': typeof AuthenticatedEntrarEmCampoRoute
   '/_authenticated/finances': typeof AuthenticatedFinancesRoute
   '/_authenticated/league': typeof AuthenticatedLeagueRoute
   '/_authenticated/lineup': typeof AuthenticatedLineupRoute
@@ -229,6 +248,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/auth'
+    | '/jogar'
     | '/arena'
     | '/buildings'
     | '/career'
@@ -236,6 +256,7 @@ export interface FileRouteTypes {
     | '/cup'
     | '/dashboard'
     | '/dev'
+    | '/entrar-em-campo'
     | '/finances'
     | '/league'
     | '/lineup'
@@ -253,6 +274,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/auth'
+    | '/jogar'
     | '/arena'
     | '/buildings'
     | '/career'
@@ -260,6 +282,7 @@ export interface FileRouteTypes {
     | '/cup'
     | '/dashboard'
     | '/dev'
+    | '/entrar-em-campo'
     | '/finances'
     | '/league'
     | '/lineup'
@@ -278,6 +301,7 @@ export interface FileRouteTypes {
     | '/'
     | '/_authenticated'
     | '/auth'
+    | '/jogar'
     | '/_authenticated/arena'
     | '/_authenticated/buildings'
     | '/_authenticated/career'
@@ -285,6 +309,7 @@ export interface FileRouteTypes {
     | '/_authenticated/cup'
     | '/_authenticated/dashboard'
     | '/_authenticated/dev'
+    | '/_authenticated/entrar-em-campo'
     | '/_authenticated/finances'
     | '/_authenticated/league'
     | '/_authenticated/lineup'
@@ -304,10 +329,18 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AuthenticatedRouteRoute: typeof AuthenticatedRouteRouteWithChildren
   AuthRoute: typeof AuthRoute
+  JogarRoute: typeof JogarRoute
 }
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
+    '/jogar': {
+      id: '/jogar'
+      path: '/jogar'
+      fullPath: '/jogar'
+      preLoaderRoute: typeof JogarRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/auth': {
       id: '/auth'
       path: '/auth'
@@ -406,6 +439,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedFinancesRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/entrar-em-campo': {
+      id: '/_authenticated/entrar-em-campo'
+      path: '/entrar-em-campo'
+      fullPath: '/entrar-em-campo'
+      preLoaderRoute: typeof AuthenticatedEntrarEmCampoRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/dev': {
       id: '/_authenticated/dev'
       path: '/dev'
@@ -480,6 +520,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedCupRoute: typeof AuthenticatedCupRoute
   AuthenticatedDashboardRoute: typeof AuthenticatedDashboardRoute
   AuthenticatedDevRoute: typeof AuthenticatedDevRoute
+  AuthenticatedEntrarEmCampoRoute: typeof AuthenticatedEntrarEmCampoRoute
   AuthenticatedFinancesRoute: typeof AuthenticatedFinancesRoute
   AuthenticatedLeagueRoute: typeof AuthenticatedLeagueRoute
   AuthenticatedLineupRoute: typeof AuthenticatedLineupRoute
@@ -503,6 +544,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedCupRoute: AuthenticatedCupRoute,
   AuthenticatedDashboardRoute: AuthenticatedDashboardRoute,
   AuthenticatedDevRoute: AuthenticatedDevRoute,
+  AuthenticatedEntrarEmCampoRoute: AuthenticatedEntrarEmCampoRoute,
   AuthenticatedFinancesRoute: AuthenticatedFinancesRoute,
   AuthenticatedLeagueRoute: AuthenticatedLeagueRoute,
   AuthenticatedLineupRoute: AuthenticatedLineupRoute,
@@ -525,6 +567,7 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AuthenticatedRouteRoute: AuthenticatedRouteRouteWithChildren,
   AuthRoute: AuthRoute,
+  JogarRoute: JogarRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

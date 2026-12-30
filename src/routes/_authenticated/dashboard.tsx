@@ -625,6 +625,15 @@ function NextMatchHero({
           </Button>
         )}
 
+        <Button
+          asChild
+          size="lg"
+          variant="outline"
+          className="h-12 w-full border-cyan-300/50 bg-cyan-950/40 text-sm font-bold text-white hover:bg-cyan-900/60 hover:text-white sm:text-base"
+        >
+          <Link to="/entrar-em-campo" preload="intent">Entrar em campo · treino, não vale pontos</Link>
+        </Button>
+
         {(hasMatch || seasonIdle) && (
           <div className="text-center">
             <button
@@ -948,6 +957,7 @@ const HUBS: {
     theme: "border-violet-400/45 from-violet-950/95 via-indigo-950/88 to-slate-950/95 hover:border-violet-300/80 hover:shadow-violet-500/30",
     iconTheme: "bg-violet-500/20 text-violet-200 ring-violet-400/35",
     links: [
+      { to: "/entrar-em-campo", label: "Entrar em campo", desc: "Controle seu time na partida · treino", icon: <Trophy className="h-4 w-4" /> },
       { to: "/roster", label: "Elenco", desc: "Suas criaturas", icon: <Users className="h-4 w-4" /> },
       { to: "/lineup", label: "Escalação", desc: "Formação e táticas", icon: <Swords className="h-4 w-4" /> },
       { to: "/buildings", label: "Construções", desc: "Estádio e centros", icon: <Building2 className="h-4 w-4" /> },

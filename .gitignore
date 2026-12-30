@@ -37,3 +37,6 @@ supabase-dry-run.txt
 *.njsproj
 *.sln
 *.sw?
+backups/
+qa/som/*.wav
+qa/graficos/*.png
