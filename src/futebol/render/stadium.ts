@@ -118,7 +118,8 @@ export function createStadium(teams: readonly [TeamDef, TeamDef], kits: readonly
     trash: { dispose(): void }[] = [];
   const time = { value: 0 },
     excite = { value: 0 },
-    detail = { value: 1 };
+    detail = { value: 1 },
+    fury = { value: 0 };
   /** 1 = câmera de transmissão: some com a arquibancada do lado dela, que taparia a visão. */
   const cutNear = { value: 1 };
   const CUT = `uniform float uCut; vec3 cutNear(vec3 q){ if (uCut > .5 && q.z > 41.) q.y = -40.; return q; }`;
@@ -139,10 +140,10 @@ export function createStadium(teams: readonly [TeamDef, TeamDef], kits: readonly
   // --- Torcida: cada célula é um monstrinho, desenhado e animado no próprio shader ---
   const crowdMat = new THREE.ShaderMaterial({
     side: THREE.DoubleSide,
-    uniforms: { uT: time, uX: excite, uDetail: detail, uCut: cutNear, ...colors },
+    uniforms: { uT: time, uX: excite, uUp: fury, uDetail: detail, uCut: cutNear, ...colors },
     vertexShader: `${CUT} varying vec2 vUv; varying vec3 vW; void main(){ vUv = uv; vW = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(cutNear(position),1.); }`,
     fragmentShader: /* glsl */ `
-      varying vec2 vUv; varying vec3 vW; uniform float uT, uX, uDetail; uniform vec3 uA, uB; ${TINT}
+      varying vec2 vUv; varying vec3 vW; uniform float uT, uX, uUp, uDetail; uniform vec3 uA, uB; ${TINT}
       float h1(vec2 p){ vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
       void main(){
         vec2 g = vUv / vec2(.62, .88);
@@ -153,12 +154,14 @@ export function createStadium(teams: readonly [TeamDef, TeamDef], kits: readonly
         // pula: ritmo próprio, mais alto quando a torcida se empolga
         float hop = abs(sin(uT * (2.2 + r * 2.5 + uX * 4.) + r2 * 6.28)) * (.04 + .26 * uX * step(.25, r2));
         vec2 q = vec2((p.x - .5 + (r2 - .5) * .26) * .74, p.y - hop + (r - .5) * .12) * (.94 + .2 * r);
-        vec2 fw = fwidth(vUv / vec2(.62, .88)); float far = smoothstep(.28, .75, max(fw.x, fw.y));
+        vec2 fw = fwidth(vUv / vec2(.62, .88)); float far = smoothstep(.16, .42, max(fw.x, fw.y));
         float aa = max(fw.y, .03);
         float here = step(.07, fract(r2 * 13.7));
         float head = here * smoothstep(.13 + aa, .13 - aa * .3, length((q - vec2(0., .56)) * vec2(1., .95)));
         float body = here * smoothstep(.235 + aa, .235 - aa * .3, length((q - vec2(0., .16)) * vec2(1., .72)));
-        float arms = uX * step(.4, r) * smoothstep(.05 + aa, .05, abs(abs(q.x) - .24)) * step(.3, q.y) * step(q.y, .85);
+        // expulsão: todo mundo de pé, braços para o alto sacudindo
+        float wave = uUp * .06 * sin(uT * 11. + r * 6.28);
+        float arms = max(uX * step(.4, r), uUp * here) * smoothstep(.05 + .02 * uUp + aa, .05, abs(abs(q.x + wave) - .24)) * step(.3, q.y) * step(q.y, .85 + .15 * uUp);
         // setores: mandante à esquerda, visitante à direita, neutros misturados
         float side = smoothstep(-22., 22., vW.x + (r - .5) * 30.);
         vec3 fan = mix(uA, uB, step(.5, side));
@@ -433,6 +436,10 @@ export function createStadium(teams: readonly [TeamDef, TeamDef], kits: readonly
   return {
     group,
     /** level 0..1: empolgação da torcida. */
+    /** 0..1: torcida revoltada, de pé e com os braços para cima */
+    rage(v: number) {
+      fury.value = v;
+    },
     update(now: number, level: number, broadcast: boolean) {
       time.value = now;
       excite.value = level;

@@ -1,5 +1,7 @@
 // Matemática e avaliações puras usadas pela IA. Tudo no "referencial de ataque":
 // u = metros na direção do gol adversário, v = largura (rotação de 180° quando o time ataca -x).
+import { paceOf } from "./wounds.ts";
+import { gone as simGone } from "./util.ts";
 import type { MatchState, PlayerState, TeamId } from "./types.ts";
 import { GOAL, PITCH, SPEED } from "./constants.ts";
 
@@ -10,13 +12,26 @@ export const clamp = (v: number, a: number, b: number): number => (v < a ? a : v
 export const lerp = (a: number, b: number, k: number): number => a + (b - a) * k;
 export const hyp = (x: number, z: number): number => Math.sqrt(x * x + z * z);
 export const logistic = (x: number): number => 1 / (1 + Math.exp(-x));
+/** fora do lance: expulso, nocauteado, na maca, caído ou preso. Ninguém conta com ele. */
+export const gone = (p: PlayerState): boolean =>
+  simGone(p) || p.action === "down" || p.action === "ko" || p.action === "stretcher" || p.action === "grabbed";
+/** fora do campo de verdade (não vale nem para impedimento). */
+export const offPitch = (p: PlayerState): boolean => p.sentOff || p.outTime > 0;
+/** jogador que o humano move com as próprias mãos; no modo "fight" o time inteiro joga pela IA. */
+export const humanOf = (s: MatchState, team: TeamId): number | null =>
+  s.config.humanMode === "fight" ? null : s.controlled[team];
 export const isKeeper = (id: number): boolean => id === 0 || id === 11;
 export const teamOf = (id: number): TeamId => (id < 11 ? 0 : 1);
 
 /** Velocidade máxima física do jogador (só para PREVER; quem move é a simulação). */
+/** Machucado de perna e de braço, 0..1 (ausente = ileso). A pior das duas manda. */
+export const limp = (p: PlayerState): number =>
+  p.wounds ? Math.max(p.wounds.legL, p.wounds.legR) * 0.75 + Math.min(p.wounds.legL, p.wounds.legR) * 0.25 : 0;
+export const badArm = (p: PlayerState): number =>
+  p.wounds ? Math.max(p.wounds.armL, p.wounds.armR) * 0.75 + Math.min(p.wounds.armL, p.wounds.armR) * 0.25 : 0;
 export function topSpeed(p: PlayerState): number {
   const s = SPEED.sprintMin + (SPEED.sprintMax - SPEED.sprintMin) * (p.def.attrs.velocidade / 99);
-  return s * (0.85 + 0.15 * clamp(p.stamina, 0, 1));
+  return s * (0.85 + 0.15 * clamp(p.stamina, 0, 1)) * paceOf(p); // quem manca não conta com a corrida
 }
 
 /** Valor da posse em (u,v): chance aproximada de o ataque virar gol. */
@@ -59,7 +74,7 @@ export function passChance(
   const from = team === 0 ? 11 : 0;
   for (let j = from; j < from + 11; j++) {
     const o = s.players[j];
-    if (o.sentOff) continue;
+    if (gone(o)) continue;
     const ox = o.pos.x + o.vel.x * 0.15,
       oz = o.pos.z + o.vel.z * 0.15;
     let k = ((ox - x0) * dx + (oz - z0) * dz) / D2;
@@ -87,7 +102,7 @@ export function nearestOpp(s: MatchState, team: TeamId, x: number, z: number): n
   const from = team === 0 ? 11 : 0;
   for (let j = from; j < from + 11; j++) {
     const o = s.players[j];
-    if (o.sentOff) continue;
+    if (gone(o)) continue;
     const dx = o.pos.x - x,
       dz = o.pos.z - z,
       d = dx * dx + dz * dz;

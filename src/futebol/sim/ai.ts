@@ -2,11 +2,15 @@
 import type { MatchState, PlayerCommand, PlayerState, TeamId } from "./types.ts";
 import type { AIMemory, PlayerBrain } from "./ai-team.ts";
 import { newMemory, rand, reaction, refresh } from "./ai-team.ts";
+import { answerChallenge, pickChallenge, pickLevel, reactBeating, wantFire, wantStrike } from "./ai-duel.ts";
 import { shotCommand, withBall } from "./ai-ball.ts";
 import { celebrateDecide, setPieceDecide } from "./ai-setpiece.ts";
-import { HL, clamp, hyp, lerp, topSpeed } from "./ai-util.ts";
+import {
+  gone,
+  HL, clamp, hyp, lerp, topSpeed } from "./ai-util.ts";
 
 export type { AIMemory } from "./ai-team.ts";
+export { decideDuel, wantsRefFight } from "./ai-duel.ts";
 
 const STILL: Readonly<PlayerCommand> = { moveX: 0, moveZ: 0, sprint: false };
 
@@ -47,10 +51,15 @@ function chase(s: MatchState, m: AIMemory, p: PlayerState, P: PlayerBrain): Play
   // de primeira: finaliza cruzamento/rebote, ou afasta na própria área
   if (db < 1.5 && b.pos.y < 2.5 && p.touchCooldown <= 0 && b.lastTouch !== p.id) {
     const crowd = m.it[bestOpp(m, p.team)] < 0.7;
+    // bola quase parada não chega sozinha: vai até ela, já armado para bater
+    const dead = hyp(b.vel.x, b.vel.z) < 1.5 && b.pos.y < 0.6 && db > 0.05;
+    const step = (x: number) =>
+      dead
+        ? { moveX: (b.pos.x - p.pos.x) / db, moveZ: (b.pos.z - p.pos.z) / db }
+        : { moveX: x, moveZ: 0 };
     if (u > HL - 15 && Math.abs(v) < 11 && (b.pos.y > 0.6 || crowd)) {
       return {
-        moveX: dir * 0.5,
-        moveZ: 0,
+        ...step(dir * 0.5),
         sprint: false,
         kick: shotCommand(s, m, p, b.pos.y > 1 ? 0.6 : 0.75),
       };
@@ -58,16 +67,14 @@ function chase(s: MatchState, m: AIMemory, p: PlayerState, P: PlayerBrain): Play
     // bola indo para o nosso gol com rival em cima: põe para escanteio, longe das traves
     if (u < -30 && Math.abs(v) > 5.5 && crowd && b.vel.x * dir < 1) {
       return {
-        moveX: 0,
-        moveZ: 0,
+        ...step(0),
         sprint: false,
         kick: { type: "clear", dirX: -dir, dirZ: Math.sign(p.pos.z) * 0.4, power: 0.3 },
       };
     }
     if (u < -HL + 20 && Math.abs(v) < 20 && b.pos.y > 0.9 && crowd) {
       return {
-        moveX: dir * 0.5,
-        moveZ: 0,
+        ...step(dir * 0.5),
         sprint: false,
         kick: { type: "clear", dirX: dir, dirZ: Math.sign(p.pos.z || 1) * 0.7, power: 0.8 },
       };
@@ -138,8 +145,25 @@ function press(s: MatchState, m: AIMemory, p: PlayerState, P: PlayerBrain): Play
     x = b.pos.x + b.vel.x * 0.1;
     z = b.pos.z + b.vel.z * 0.1;
   }
-  const c = moveTo(p, P, x, z, true, true);
-  c.sprint = (dist > 4 || !goalSide || speed > 5) && p.stamina > 0.06;
+  const contact = engage && dist < 2.2;
+  let c: PlayerCommand;
+  if (!contact && goalSide && speed > 4 && dist < 14 && -o.vel.x * dir > 2) {
+    // contenção por dentro: fica no caminho da arrancada, recua no ritmo e só então encosta
+    const nx = o.vel.x / speed,
+      nz = o.vel.z / speed;
+    const rx = p.pos.x - ox,
+      rz = p.pos.z - oz;
+    const along = rx * nx + rz * nz,
+      lat = rx * nz - rz * nx;
+    // corrige o lado primeiro; quanto mais perto, mais recua
+    const side = clamp(-lat * 1.6, -1, 1),
+      back = along < 0.8 ? 1 : clamp((5.5 - along) / 5, -0.7, 0.75);
+    const mx = nz * side + nx * back,
+      mz = -nx * side + nz * back,
+      n = Math.max(1, hyp(mx, mz));
+    c = { moveX: mx / n, moveZ: mz / n, sprint: Math.abs(lat) > 1 || along < 2.5 };
+  } else c = moveTo(p, P, x, z, true, true);
+  if (contact || c.sprint === false) c.sprint = (dist > 4 || !goalSide || speed > 5) && p.stamina > 0.06;
 
   // bote em pé: bola ao alcance e não pelas costas
   const fx = Math.cos(o.facing),
@@ -178,13 +202,39 @@ function press(s: MatchState, m: AIMemory, p: PlayerState, P: PlayerBrain): Play
 export function decide(state: MatchState, playerId: number, mem: AIMemory): PlayerCommand {
   const p = state.players[playerId];
   refresh(state, mem);
-  if (p.sentOff) return { ...STILL };
+  if (gone(p) || state.phase === "card") return { ...STILL }; // cena do cartão: a partida move quem precisa
   if (state.phase === "goal" || state.phase === "halfTime" || state.phase === "fullTime")
     return celebrateDecide(state, playerId);
   if (state.phase !== "play" && state.setPiece) return setPieceDecide(state, playerId, mem);
 
-  const P = mem.p[playerId];
-  if (state.ball.owner === playerId) return withBall(state, mem, p);
+  const cmd = play(state, mem, p);
+  if (wantFire(state, mem, p)) {
+    // chute de fogo da IA; no time do humano, só quando ele pedir
+    cmd.kick = shotCommand(state, mem, p, 0.95);
+    cmd.fireShot = true;
+    delete cmd.skill;
+    return cmd;
+  }
+  const answer = answerChallenge(state, mem, playerId);
+  if (answer) cmd.answer = answer;
+  else if (!cmd.kick && !cmd.skill && !state.challenge) {
+    const foe = pickChallenge(state, mem, p);
+    if (foe !== undefined) cmd.challenge = foe;
+  }
+  reactBeating(state, mem, p, cmd);
+  if (!cmd.kick && !cmd.skill && !gone(p) && wantStrike(state, mem, p, state.ball.owner === playerId)) {
+    cmd.strike = true;
+    const P = mem.p[playerId];
+    cmd.strikeLevel = pickLevel(state, mem, p, P.strikeTo);
+    if (P.beat.mode === "hit") P.beat.mode = null; // devolveu, chega
+    delete cmd.tackle;
+  }
+  return cmd;
+}
+
+function play(state: MatchState, mem: AIMemory, p: PlayerState): PlayerCommand {
+  const P = mem.p[p.id];
+  if (state.ball.owner === p.id) return withBall(state, mem, p);
   switch (P.job) {
     case "chase":
       return state.ball.owner === null ? chase(state, mem, p, P) : moveTo(p, P, P.tx, P.tz, false);

@@ -2,7 +2,7 @@
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 import type { FormationId, TeamDef } from "../sim/types.ts";
 import { FORMATION_IDS } from "../sim/formations.ts";
-import { COMMANDS } from "./input.ts";
+import { COMMANDS, DUEL_COMMANDS, FIGHT_COMMANDS, type Mode } from "./input.ts";
 import { MAIN_FORMATIONS } from "./settings.ts";
 
 const focus =
@@ -114,15 +114,26 @@ export function FormationPicker({
   );
 }
 
-export function CommandTable() {
+export function CommandTable({ mode }: { mode: Mode }) {
+  return (
+    <div className="space-y-3">
+      <Commands
+        title={mode === "fight" ? "Durante o jogo" : "Com a bola / sem a bola"}
+        rows={mode === "fight" ? FIGHT_COMMANDS : COMMANDS}
+      />
+      <Commands title="No duelo" rows={DUEL_COMMANDS} />
+    </div>
+  );
+}
+function Commands({ title, rows }: { title: string; rows: typeof COMMANDS }) {
   return (
     <div className="overflow-hidden rounded-xl border border-slate-700/70 text-xs sm:text-sm">
       <div className="grid grid-cols-[1.5fr_1fr_1fr] gap-x-2 bg-violet-950/70 px-3 py-2 text-[10px] font-bold uppercase tracking-wider text-violet-200">
-        <span>Com a bola / sem a bola</span>
+        <span>{title}</span>
         <span>Teclado</span>
         <span>Controle</span>
       </div>
-      {COMMANDS.map((c) => (
+      {rows.map((c) => (
         <div
           key={c.action}
           className="grid grid-cols-[1.5fr_1fr_1fr] items-center gap-x-2 border-t border-slate-800 bg-slate-950/60 px-3 py-1.5"

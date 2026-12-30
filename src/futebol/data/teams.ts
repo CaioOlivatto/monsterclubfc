@@ -1,5 +1,30 @@
 // Times fictícios da partida. Nomes de criaturas inventados para este jogo.
-import type { Attrs, PlayerDef, Role, TeamDef } from "../sim/types.ts";
+import type { Attrs, FightStyle, PlayerDef, Role, TeamDef } from "../sim/types.ts";
+
+const ARTS: Record<string, FightStyle> = {
+  Fornalho: "sumo",
+  Chispeco: "taekwondo",
+  Brasudo: "wrestling",
+  Fuligor: "muaythai",
+  Faiscol: "capoeira",
+  Cinzeco: "kravmaga",
+  Tiçudo: "karate",
+  Crepito: "kungfu",
+  Ardelico: "taekwondo",
+  Labaruco: "boxe",
+  Queimor: "capoeira",
+  Concharro: "judo",
+  Escamil: "kungfu",
+  Ancorudo: "sumo",
+  Recifor: "jiujitsu",
+  Espumeco: "capoeira",
+  Lodaque: "wrestling",
+  Salgor: "kravmaga",
+  Nadirol: "karate",
+  Ondrico: "taekwondo",
+  Baiacor: "sumo",
+  Marulho: "muaythai",
+};
 
 function p(
   name: string,
@@ -15,7 +40,14 @@ function p(
   goleiro: number,
 ): PlayerDef {
   const attrs: Attrs = { velocidade, aceleracao, passe, chute, drible, defesa, fisico, goleiro };
-  return { name, number, role, attrs };
+  // Quem é forte bate e aguenta mais; quem dribla bem tem mais técnica de luta.
+  const c = (v: number) => Math.max(1, Math.min(99, Math.round(v)));
+  const fightAttrs = {
+    golpe: c(fisico * 0.7 + chute * 0.3),
+    resistencia: c(fisico * 0.75 + defesa * 0.25),
+    tecnica: c(drible * 0.5 + aceleracao * 0.3 + defesa * 0.2),
+  };
+  return { name, number, role, attrs, fight: ARTS[name] ?? "boxe", fightAttrs };
 }
 
 /** Rápido, intenso e finalizador; paga com passe e defesa um pouco piores. */

@@ -70,10 +70,19 @@ export function FutebolGame({
       difficulty: settings.difficulty,
       adaptive: settings.adaptive,
       halfMinutes: qa.min ?? settings.halfMinutes,
+      humanMode: settings.humanMode,
       human: qa.auto ? [false, false] : [true, false],
       seed: qa.seed ?? Math.floor(Math.random() * 2 ** 31),
     }),
-    [chosen, settings.formations, settings.difficulty, settings.adaptive, settings.halfMinutes, qa],
+    [
+      chosen,
+      settings.formations,
+      settings.difficulty,
+      settings.adaptive,
+      settings.halfMinutes,
+      settings.humanMode,
+      qa,
+    ],
   );
   const [match, setMatch] = useState<{ id: number; config: MatchConfig } | null>(() =>
     qa.auto ? { id: 1, config: build() } : null,

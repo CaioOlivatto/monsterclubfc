@@ -224,3 +224,230 @@ export function claps(
     }
   return fadeEnds(normalize(out, 0.8), sr);
 }
+
+/** Golpe: corpo grave, estalo de pele e, se pedido, um segundo contato logo atrás. */
+export function smack(
+  sr: number,
+  o: { from: number; to: number; decay: number; snap: number; snapFreq: number; seconds: number },
+  seed: number,
+): Float32Array {
+  const rand = rng(seed);
+  const n = Math.floor(sr * o.seconds),
+    out = new Float32Array(n);
+  const hi = resonator(o.snapFreq, o.snapFreq * 0.7, sr),
+    mid = resonator(o.snapFreq * 0.4, o.snapFreq * 0.35, sr);
+  let ph = 0;
+  for (let i = 0; i < n; i++) {
+    const t = i / sr,
+      x = rand() * 2 - 1;
+    ph += (o.to + (o.from - o.to) * Math.exp(-t / 0.018)) / sr;
+    // tanh engrossa o grave sem precisar de volume.
+    out[i] =
+      Math.tanh(2.2 * Math.sin(6.2832 * ph) * Math.exp(-t / o.decay)) +
+      o.snap * (hi(x) * Math.exp(-t / 0.007) + 0.8 * mid(x) * Math.exp(-t / 0.028));
+  }
+  return fadeEnds(normalize(out, 0.9), sr, 0.0005, 0.02);
+}
+
+/** Vento do golpe: chiado que sobe e desce de tom. turns > 1 vira giro. */
+export function whoosh(sr: number, seconds: number, turns: number, seed: number): Float32Array {
+  const rand = rng(seed);
+  const n = Math.floor(sr * seconds),
+    out = new Float32Array(n);
+  let low = 0,
+    band = 0;
+  for (let i = 0; i < n; i++) {
+    const u = i / n,
+      swell = Math.sin(Math.PI * ((u * turns) % 1)) ** 2;
+    const f = 2 * Math.sin((Math.PI * (350 + 1500 * swell)) / sr);
+    low += f * band;
+    band += f * (rand() * 2 - 1 - low - 0.5 * band);
+    out[i] = band * swell * Math.sin(Math.PI * u) ** 0.5;
+  }
+  return fadeEnds(normalize(out, 0.7), sr, 0.005, 0.02);
+}
+
+/** Sino de ringue: uma batida, com parciais de metal grosso. */
+export function bell(sr: number, seconds: number, seed: number): Float32Array {
+  const rand = rng(seed);
+  const n = Math.floor(sr * seconds),
+    out = new Float32Array(n);
+  const partials = [
+    [622, 0.6, 0.55],
+    [1244, 1, 0.42],
+    [1251, 0.7, 0.4],
+    [1868, 0.45, 0.24],
+    [2790, 0.4, 0.15],
+    [4130, 0.22, 0.08],
+  ];
+  for (let i = 0; i < n; i++) {
+    const t = i / sr;
+    let s = (rand() * 2 - 1) * 0.9 * Math.exp(-t / 0.003);
+    for (const [f, g, d] of partials) s += g * Math.sin(6.2832 * f * t) * Math.exp(-t / d);
+    out[i] = s;
+  }
+  return fadeEnds(normalize(out, 0.85), sr, 0.0005, 0.08);
+}
+
+/** Nocaute de desenho animado: assobio que despenca e mola que balança no fim. */
+export function koSlide(sr: number, seed: number): Float32Array {
+  const rand = rng(seed);
+  const fall = 0.55,
+    seconds = 1.15,
+    n = Math.floor(sr * seconds),
+    out = new Float32Array(n);
+  let ph = 0;
+  for (let i = 0; i < n; i++) {
+    const t = i / sr;
+    if (t < fall) {
+      ph += (1250 * Math.pow(0.22, t / fall) + 14 * Math.sin(6.2832 * 9 * t)) / sr;
+      out[i] = 0.6 * Math.sin(6.2832 * ph) * Math.min(1, t / 0.03) * Math.min(1, (fall - t) / 0.03);
+    } else {
+      const u = t - fall;
+      ph += (150 + 70 * Math.sin(6.2832 * 11 * u) * Math.exp(-u / 0.25)) / sr;
+      out[i] =
+        (Math.sin(6.2832 * ph) + 0.4 * Math.sin(18.85 * ph)) *
+        Math.min(1, u / 0.004) *
+        Math.exp(-u / 0.17);
+      out[i] += (rand() * 2 - 1) * 0.25 * Math.exp(-u / 0.01);
+    }
+  }
+  return fadeEnds(normalize(out, 0.75), sr, 0.002, 0.03);
+}
+
+/** Ambulância nossa: três notas que escorregam uma na outra. Toca em laço; quem chega e some é o volume. */
+export function siren(sr: number): Float32Array {
+  const notes = [587, 880, 698],
+    step = 0.23,
+    seconds = notes.length * step * 4,
+    n = Math.floor(sr * seconds),
+    out = new Float32Array(n);
+  let ph = 0,
+    f = notes[0];
+  for (let i = 0; i < n; i++) {
+    const t = i / sr;
+    f += (notes[Math.floor(t / step) % notes.length] - f) * (1 - Math.exp(-1 / (sr * 0.018)));
+    ph += f / sr;
+    const s = Math.sin(6.2832 * ph) + 0.35 * Math.sin(18.85 * ph) + 0.12 * Math.sin(31.4 * ph);
+    out[i] = s;
+  }
+  return fadeEnds(normalize(out, 0.7), sr);
+}
+
+/**
+ * "Fo-ra!" de arquibancada, um grito por volta do laço: dezoito gargantas quase juntas,
+ * F soprado, "ô" fechado, uma batida de língua e o "á" aberto que cai no fim.
+ */
+export function outChant(sr: number, seconds: number, seed: number): Float32Array {
+  const rand = rng(seed);
+  const n = Math.floor(sr * seconds),
+    o = new Float32Array(n),
+    a = new Float32Array(n),
+    out = new Float32Array(n);
+  /** Sobe em `up`, fica, e fecha em `down`; tempos em segundos. */
+  const gate = (t: number, from: number, to: number, up: number, down: number) =>
+    Math.max(0, Math.min(1, (t - from) / up, (to - t) / down));
+  for (let v = 0; v < 18; v++) {
+    const f0 = (v % 4 === 0 ? 235 : 140) * (0.88 + rand() * 0.3),
+      late = rand() * 0.05;
+    let ph = rand();
+    for (let i = 0; i < n; i++) {
+      const t = i / sr - late;
+      // a segunda sílaba é a forte: entra mais aguda e despenca
+      const f = t < 0.36 ? f0 : f0 * (1.22 - 0.35 * Math.max(0, t - 0.38));
+      ph += f / sr;
+      if (ph >= 1) ph -= 1;
+      const s = ph * 2 - 1;
+      o[i] += s * gate(t, 0.08, 0.33, 0.04, 0.04);
+      a[i] += s * gate(t, 0.37, 0.8, 0.025, 0.2);
+    }
+  }
+  const o1 = resonator(480, 110, sr),
+    o2 = resonator(850, 130, sr),
+    a1 = resonator(760, 130, sr),
+    a2 = resonator(1250, 170, sr),
+    air = resonator(4200, 2600, sr);
+  for (let i = 0; i < n; i++) {
+    const t = i / sr,
+      hiss = rand() * 2 - 1;
+    const x = o[i] + hiss * 2 * gate(t, 0.1, 0.33, 0.04, 0.05),
+      y = a[i] + hiss * 2.5 * gate(t, 0.39, 0.8, 0.03, 0.2);
+    out[i] =
+      o1(x) +
+      0.6 * o2(x) +
+      1.35 * (a1(y) + 0.7 * a2(y)) +
+      5 * air(hiss) * gate(t, 0, 0.11, 0.03, 0.03);
+  }
+  return fadeEnds(normalize(out, 0.8), sr);
+}
+
+/** Assobio de dois dedos: sobe depressa, segura e escorrega para baixo. */
+export function fingerWhistle(sr: number, seed: number): Float32Array {
+  const rand = rng(seed);
+  const seconds = 0.75,
+    n = Math.floor(sr * seconds),
+    out = new Float32Array(n);
+  const air = resonator(2600, 1200, sr);
+  let ph = 0;
+  for (let i = 0; i < n; i++) {
+    const t = i / sr;
+    const f =
+      t < 0.2
+        ? 1500 + 1500 * Math.sin((t / 0.2) * 1.5708)
+        : 3000 - 1300 * ((t - 0.2) / 0.55) ** 1.6;
+    ph += (f + 25 * Math.sin(6.2832 * 7 * t)) / sr;
+    const env = Math.min(1, t / 0.03) * Math.min(1, (seconds - t) / 0.18);
+    out[i] = env * (Math.sin(6.2832 * ph) + 0.5 * air(rand() * 2 - 1));
+  }
+  return fadeEnds(normalize(out, 0.7), sr);
+}
+
+/** Labareda: sopro grave que acende, ronca e apaga, com estalos de brasa. */
+export function flame(sr: number, seconds: number, seed: number): Float32Array {
+  const rand = rng(seed);
+  const n = Math.floor(sr * seconds),
+    out = new Float32Array(n);
+  const spark = resonator(2600, 2200, sr);
+  let low = 0,
+    lower = 0,
+    flick = 1,
+    aim = 1,
+    left = 0,
+    pop = 0;
+  for (let i = 0; i < n; i++) {
+    const u = i / n,
+      x = rand() * 2 - 1;
+    if (left-- <= 0) {
+      left = Math.floor(sr * (0.015 + rand() * 0.05));
+      aim = 0.45 + rand() * 0.55;
+    }
+    flick += (aim - flick) * 0.004;
+    const f = 0.02 + 0.11 * Math.sin(Math.PI * Math.min(1, u * 1.6)) ** 2;
+    low += (x - low) * f;
+    lower += (low - lower) * f;
+    if (rand() < 22 / sr) pop = 0.5 + rand() * 0.5;
+    pop *= 0.9975;
+    out[i] = (lower * 5 * flick + spark(x) * pop * 0.8) * Math.min(1, u / 0.08) * (1 - u) ** 1.3;
+  }
+  return fadeEnds(normalize(out, 0.85), sr, 0.005, 0.05);
+}
+
+/** Estrondo: pancada muito grave com cauda de ronco. */
+export function boom(sr: number, seed: number): Float32Array {
+  const rand = rng(seed);
+  const n = Math.floor(sr * 1.1),
+    out = new Float32Array(n);
+  let ph = 0,
+    rumble = 0;
+  for (let i = 0; i < n; i++) {
+    const t = i / sr,
+      x = rand() * 2 - 1;
+    ph += (38 + 95 * Math.exp(-t / 0.045)) / sr;
+    rumble += (x - rumble) * 0.035;
+    out[i] =
+      Math.tanh(2.5 * Math.sin(6.2832 * ph) * Math.exp(-t / 0.2)) +
+      2.6 * rumble * Math.exp(-t / 0.28) +
+      0.5 * x * Math.exp(-t / 0.006);
+  }
+  return fadeEnds(normalize(out, 0.9), sr, 0.0005, 0.08);
+}

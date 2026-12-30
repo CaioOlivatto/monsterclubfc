@@ -52,8 +52,11 @@ export const SLOT = {
   hand: 9,
   trim: 10,
   sole: 11,
+  gear: 12,
+  bruise: 13,
+  bandage: 14,
 } as const;
-export const SLOT_COUNT = 12;
+export const SLOT_COUNT = 15;
 
 /** Traços opcionais: cada jogador liga alguns por bits. 0 = sempre visível. */
 export const FEATURE = {
@@ -64,6 +67,16 @@ export const FEATURE = {
   tusks: 16,
   bullHorns: 32,
   fins: 64,
+  // equipamento da arte marcial
+  gloves: 128,
+  headband: 256,
+  belt: 512,
+  armband: 1024,
+  bun: 2048,
+  // machucados
+  bandage: 4096,
+  blackEye: 8192,
+  blackEyeL: 16384,
 } as const;
 
 type V3 = [number, number, number];
@@ -239,8 +252,8 @@ export function buildCharacterGeometry(): THREE.InstancedBufferGeometry {
   // Tronco: camisa com barra solta, ombros largos
   g.loft(
     [
-      h(0, 0.865, 0, 0.152, 0.2, B.pelvis),
-      h(0, 0.95, 0, 0.143, 0.187, B.pelvis, B.chest, 0.3),
+      h(0, 0.855, 0, 0.17, 0.212, B.pelvis),
+      h(0, 0.95, 0, 0.15, 0.193, B.pelvis, B.chest, 0.3),
       h(0.004, 1.06, 0, 0.13, 0.17, B.pelvis, B.chest, 0.75),
       h(0.01, 1.17, 0, 0.14, 0.186, B.chest),
       h(0.014, 1.27, 0, 0.15, 0.21, B.chest),
@@ -341,7 +354,7 @@ export function buildCharacterGeometry(): THREE.InstancedBufferGeometry {
     // Perna do calção
     g.loft(
       [
-        h(0, 0.885, z(0.088), 0.106, 0.088, B.pelvis, th, 0.45),
+        h(0, 0.885, z(0.088), 0.1, 0.086, B.pelvis, th, 0.2),
         h(0, 0.81, z(0.1), 0.114, 0.098, th, B.pelvis, 0.2),
         h(0.004, 0.72, z(0.108), 0.112, 0.102, th),
         h(0.006, 0.635, z(0.112), 0.108, 0.102, th),
@@ -527,6 +540,102 @@ export function buildCharacterGeometry(): THREE.InstancedBufferGeometry {
       FEATURE.tusks,
     );
   }
+  // --- Luta: equipamento e machucados ---
+  for (const s of [-1, 1]) {
+    const arm = s < 0 ? B.armL : B.armR,
+      fore = s < 0 ? B.foreL : B.foreR;
+    g.blob([0.022, 0.815, s * 0.262], [0.082, 0.098, 0.068], 10, 8, fore, S.gear, FEATURE.gloves);
+    g.loft(
+      [h(0.006, 0.91, s * 0.259, 0.05, 0.047, fore), h(0.006, 0.86, s * 0.261, 0.056, 0.052, fore)],
+      10,
+      S.bandage,
+      FEATURE.gloves,
+    );
+    g.loft(
+      [h(0, 1.215, s * 0.243, 0.07, 0.066, arm), h(0, 1.165, s * 0.247, 0.066, 0.062, arm)],
+      10,
+      S.gear,
+      FEATURE.armband,
+    );
+    // pontas da faixa da cintura e da testa
+    g.loft(
+      path(
+        [
+          [0.15, 0.965, s * 0.02],
+          [0.185, 0.88, s * 0.05],
+          [0.19, 0.79, s * 0.06],
+        ],
+        [0.026, 0.026, 0.022],
+        B.pelvis,
+        0.4,
+      ),
+      6,
+      S.gear,
+      FEATURE.belt,
+    );
+    g.loft(
+      path(
+        [
+          [-0.135, hy + 0.06, s * 0.012],
+          [-0.2, hy + 0.0, s * 0.04],
+          [-0.24, hy - 0.09, s * 0.05],
+        ],
+        [0.024, 0.024, 0.018],
+        B.head,
+        0.35,
+      ),
+      6,
+      S.gear,
+      FEATURE.headband,
+    );
+  }
+  g.loft(
+    [
+      h(0, 0.99, 0, 0.158, 0.196, B.pelvis, B.chest, 0.45),
+      h(0, 0.965, 0, 0.168, 0.207, B.pelvis, B.chest, 0.35),
+      h(0, 0.92, 0, 0.168, 0.21, B.pelvis, B.chest, 0.2),
+      h(0, 0.9, 0, 0.158, 0.2, B.pelvis),
+    ],
+    18,
+    S.gear,
+    FEATURE.belt,
+    0.86,
+  );
+  const band = (y0: number, y1: number, tilt: number, slot: number, feat: number) =>
+    g.loft(
+      [y0, (y0 + y1) / 2, y1].map((y, i) => {
+        const q = Math.sqrt(Math.max(0, 1 - ((y + tilt * 0.3) / 0.165) ** 2)),
+          k = i === 1 ? 1.07 : 1.05;
+        return {
+          c: [0.02, hy + y, 0] as V3,
+          u: [0.146 * q * k, tilt * 0.146, 0] as V3,
+          v: [0, tilt * 0.06, 0.142 * q * k] as V3,
+          a: B.head,
+          b: B.head,
+          w: 0,
+        };
+      }),
+      18,
+      slot,
+      feat,
+    );
+  band(0.066, 0.108, 0, S.gear, FEATURE.headband);
+  band(0.062, 0.12, 0.28, S.bandage, FEATURE.bandage);
+  // curativo no focinho e olho roxo
+  g.blob([0.186, hy - 0.004, 0], [0.016, 0.013, 0.05], 8, 6, B.head, S.bandage, FEATURE.bandage);
+  for (const s of [-1, 1]) {
+    const eye = s > 0 ? FEATURE.blackEye : FEATURE.blackEyeL;
+    g.blob([0.129, hy + 0.026, s * 0.053], [0.031, 0.043, 0.045], 12, 8, B.head, S.bruise, eye);
+    g.blob([0.147, hy + 0.045, s * 0.053], [0.018, 0.017, 0.036], 8, 6, B.head, S.bruise, eye);
+  }
+  // coque
+  g.blob([-0.03, hy + 0.185, 0], [0.052, 0.045, 0.048], 10, 7, B.head, S.pupil, FEATURE.bun);
+  g.loft(
+    [h(-0.02, hy + 0.135, 0, 0.034, 0.034, B.head), h(-0.026, hy + 0.165, 0, 0.03, 0.03, B.head)],
+    8,
+    S.gear,
+    FEATURE.bun,
+  );
   // Boca
   g.loft(
     path(

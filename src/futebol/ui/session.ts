@@ -8,7 +8,7 @@ import { createMatch, drainEvents, stepMatch } from "../sim/match.ts";
 import type { FormationId, MatchConfig, MatchEvent, MatchState, TeamId } from "../sim/types.ts";
 import { type Device, InputManager } from "./input.ts";
 
-export type Stage = "playing" | "replay" | "paused" | "half" | "full";
+export type Stage = "playing" | "replay" | "rescue" | "paused" | "half" | "full";
 export interface SessionHooks {
   stage(s: Stage): void;
   device(d: Device, pad: string | null): void;
@@ -17,6 +17,8 @@ export interface SessionHooks {
   events(e: MatchEvent[], line: string | null, s: MatchState): void;
   menu(dir: "prev" | "next" | "ok" | "back"): void;
   contextLost(): void;
+  /** aquecimento terminado: pode tirar a tela de carregamento. */
+  ready(): void;
 }
 export interface FpsStats {
   frames: number;
@@ -30,6 +32,8 @@ export interface FpsStats {
 
 const MAX_STEPS = 5;
 const REPLAY_AT = 3.3;
+/** quadros de aquecimento atrás da tela de carregamento */
+const WARM = 40;
 
 export class MatchSession {
   readonly state: MatchState;
@@ -46,6 +50,13 @@ export class MatchSession {
   private slowAt = 0;
   private goal: { at: number; side: number; t: number } | null = null;
   private halfSeen = false;
+  /** quem acabou de sair de maca e ainda não teve a cena do resgate */
+  private victim: number | null = null;
+  private rescueAt = 0;
+  /** segundos reais de câmera lenta que faltam */
+  private slowmo = 0;
+  private warm = WARM;
+  private rehearsal: MatchState | null;
   private times = new Float32Array(3600);
   private n = 0;
   private window: number[] = [];
@@ -72,13 +83,14 @@ export class MatchSession {
     this.audio.setMuted(opts.muted);
     this.input = new InputManager({
       pause: () => this.togglePause(),
-      any: () => {
-        if (this.stage === "replay") this.skipReplay();
-      },
+      any: () => this.skip(),
       device: hooks.device,
       menu: hooks.menu,
     });
     this.input.active = true;
+    this.input.mode = config.humanMode === "fight" ? "fight" : "full";
+    // ensaio descartável: o navegador otimiza a simulação antes do apito
+    this.rehearsal = createMatch({ ...config, human: [false, false] });
     const size = () => this.renderer.resize(host.clientWidth, host.clientHeight);
     size();
     this.watch = new ResizeObserver(size);
@@ -100,12 +112,17 @@ export class MatchSession {
       }
     });
     listen(this.canvas, "pointerdown", () => {
-      if (this.stage === "replay") this.skipReplay();
+      this.skip();
+      // toque fora dos botões pula a cena do cartão, menos na hora de escolher
+      const k = this.state.card;
+      if (this.stage === "playing" && k && k.stage !== "choice" && k.stage !== "brawl")
+        this.input.tap("accept");
     });
     void this.audio.resume().catch(() => undefined);
     this.keepAwake();
     listen(document, "visibilitychange", () => this.keepAwake());
     // primeiro quadro fora do laço: compila os shaders antes de o relógio andar
+    this.renderer.warmup(true);
     this.renderer.frame(this.state, 0, 0, false);
     this.raf = requestAnimationFrame(() => {
       this.raf = requestAnimationFrame(this.tick);
@@ -127,7 +144,7 @@ export class MatchSession {
   private set(s: Stage) {
     if (this.stage === s) return;
     this.stage = s;
-    this.input.active = s === "playing" || s === "replay";
+    this.input.active = s === "playing" || s === "replay" || s === "rescue";
     this.input.releaseAll();
     this.audio.setPaused(s === "paused");
     this.last = 0;
@@ -135,12 +152,13 @@ export class MatchSession {
     this.hooks.stage(s);
   }
   pause() {
-    if (this.stage === "playing" || this.stage === "replay") this.set("paused");
+    if (this.stage === "playing" || this.stage === "replay" || this.stage === "rescue")
+      this.set("paused");
   }
   resume() {
     if (this.stage === "paused") {
       void this.audio.resume().catch(() => undefined);
-      this.set(this.renderer.replaying ? "replay" : "playing");
+      this.set(this.renderer.replaying ? "replay" : this.renderer.tending ? "rescue" : "playing");
     }
   }
   togglePause() {
@@ -150,6 +168,15 @@ export class MatchSession {
   }
   secondHalf() {
     if (this.stage === "half") this.set("playing");
+  }
+  skip() {
+    this.renderer.endExit();
+    if (this.stage === "replay") this.skipReplay();
+    // quem ainda está apertando os golpes não pula a cena sem querer
+    else if (this.stage === "rescue" && performance.now() - this.rescueAt > 700) {
+      this.renderer.endTend();
+      this.set("playing");
+    }
   }
   skipReplay() {
     if (this.stage !== "replay") return;
@@ -193,6 +220,17 @@ export class MatchSession {
     const s = this.state,
       before = s.phase,
       human = s.config.human;
+    const mine = human[0] ? 0 : 1;
+    this.input.context = s.duel
+      ? "duel"
+      : s.challenge && human[mine] && s.players[s.challenge.to].team === mine
+        ? "called"
+        : s.card
+          ? s.card.stage === "brawl" && s.card.human
+            ? "brawl"
+            : "card"
+          : "field";
+    this.input.yaw = s.duel ? this.renderer.yaw : null;
     const input = human[0] || human[1] ? this.input.sample() : null;
     stepMatch(s, [human[0] ? input : null, human[1] && !human[0] ? input : null]);
     this.renderer.push(s);
@@ -214,14 +252,39 @@ export class MatchSession {
           e.type === "shot"
         )
           this.renderer.cheer(0.65);
+        else if (e.type === "hit" || e.type === "down" || e.type === "challenge")
+          this.renderer.cheer(0.45);
+        else if (e.type === "red" && (human[0] || human[1])) this.slowmo = Math.max(this.slowmo, 1);
+        else if (e.type === "fireShot") this.slowmo = Math.max(this.slowmo, 0.5);
+        else if (e.type === "fireGoal") this.slowmo = Math.max(this.slowmo, 0.7);
+        else if (e.type === "ko" && e.player !== undefined && s.players[e.player].index > 0) {
+          // todo nocaute vira cena, no campo e na briga: maca para quem volta, ambulância para quem não volta
+          this.victim = e.player;
+          this.slowmo = Math.max(this.slowmo, s.duel ? 0.55 : 1.1);
+        }
       }
+      this.renderer.fight(ev, s);
       this.audio.handle(ev, s);
-      this.hooks.events(ev, this.commentary.handle(ev, s), s);
     }
+    // em todo passo: com o jogo parado ainda há falas na fila
+    const line = this.commentary.handle(ev, s);
+    if (ev.length || line) this.hooks.events(ev, line, s);
     if (this.goal && (s.t - this.goal.t > REPLAY_AT || (before === "goal" && s.phase !== "goal"))) {
       this.renderer.startReplay(this.goal.at, this.goal.side);
       this.goal = null;
       this.set("replay");
+      return false;
+    }
+    if (
+      this.victim !== null &&
+      !s.duel &&
+      s.phase !== "goal" &&
+      s.players[this.victim].actionTime > 0.9
+    ) {
+      this.renderer.tend(this.victim, s.players[this.victim].outTime !== Infinity);
+      this.victim = null;
+      this.rescueAt = performance.now();
+      this.set("rescue");
       return false;
     }
     if (s.phase === "halfTime" && !this.halfSeen && s.phaseTime > 1.6) {
@@ -261,10 +324,26 @@ export class MatchSession {
     const raw = this.last ? (t - this.last) / 1000 : DT;
     const measured = this.last > 0;
     this.last = t;
-    const moving = this.stage === "playing" || this.stage === "replay";
+    if (this.warm > 0) {
+      this.warm--;
+      if (this.rehearsal) for (let i = 0; i < 12; i++) stepMatch(this.rehearsal, [null, null]);
+      this.renderer.frame(this.state, DT, 0, true);
+      this.hooks.frame(this.state, this.renderer, true);
+      if (!this.warm) {
+        this.rehearsal = null;
+        this.renderer.warmup(false);
+        this.hooks.ready();
+      }
+      return;
+    }
+    const moving = this.stage === "playing" || this.stage === "replay" || this.stage === "rescue";
     // relógio de tela a 60 Hz oscila décimos de ms: encaixar evita tremida
     let dt = Math.min(raw, 0.1);
     if (Math.abs(dt - DT) < 0.0022) dt = DT;
+    if (this.slowmo > 0 && this.stage === "playing") {
+      this.slowmo -= dt;
+      dt *= 0.32;
+    }
     if (this.stage === "playing") {
       this.acc = Math.min(this.acc + dt, DT * MAX_STEPS);
       while (this.acc >= DT - 1e-7) {
@@ -283,6 +362,7 @@ export class MatchSession {
       this.stage !== "full",
     );
     if (this.stage === "replay" && !this.renderer.replaying) this.afterReplay();
+    if (this.stage === "rescue" && !this.renderer.tending) this.set("playing");
     if (moving && measured && !document.hidden) this.measure(raw, t);
     const slow = t - this.slowAt > 80;
     if (slow) this.slowAt = t;

@@ -5,6 +5,8 @@ import { emit, setAction } from "./ctx.ts";
 import type { Ctx } from "./ctx.ts";
 import type { KickCommand, KickType, MatchState, PlayerState, Vec3 } from "./types.ts";
 import {
+  gone,
+  fitness,
   angDiff,
   clamp,
   distXZ,
@@ -15,6 +17,7 @@ import {
   nearestOpponent,
   speedOf,
 } from "./util.ts";
+import { aimOf, springOf } from "./wounds.ts";
 
 const HL = PITCH.halfLength,
   HW = PITCH.halfWidth;
@@ -109,7 +112,7 @@ export function pickTarget(
     bs = Infinity;
   for (const cone of [0.65, 1.15]) {
     for (const q of s.players) {
-      if (q.team !== p.team || q.id === p.id || q.sentOff || (q.index === 0 && type !== "short"))
+      if (q.team !== p.team || q.id === p.id || gone(q) || (q.index === 0 && type !== "short"))
         continue;
       const fx = q.pos.x + q.vel.x * 0.4,
         fz = q.pos.z + q.vel.z * 0.4;
@@ -124,7 +127,7 @@ export function pickTarget(
       if (q.index === 0) sc += 0.6;
       for (const o of s.players) {
         // linha de passe tapada
-        if (o.team === p.team || o.sentOff) continue;
+        if (o.team === p.team || gone(o)) continue;
         const ox = o.pos.x - p.pos.x,
           oz = o.pos.z - p.pos.z,
           al = (ox * dx + oz * dz) / d;
@@ -142,8 +145,10 @@ export function pickTarget(
 
 export const canReach = (s: MatchState, p: PlayerState): boolean => {
   const b = s.ball;
-  if (b.held || p.sentOff || p.touchCooldown > 0) return false;
-  return b.pos.y < 2.55 && distXZ(b.pos, p.pos) < (b.owner === p.id ? 1.7 : 1.05);
+  if (b.held || gone(p) || p.touchCooldown > 0) return false;
+  return (
+    b.pos.y < 1.82 + 0.73 * springOf(p) && distXZ(b.pos, p.pos) < (b.owner === p.id ? 1.7 : 1.05)
+  );
 };
 
 export function isWide(s: MatchState, p: PlayerState): boolean {
@@ -186,15 +191,15 @@ export function performKick(
   err += speedOf(p) > 6 ? 0.25 : 0;
   const off = Math.abs(angDiff(p.facing, Math.atan2(dz, dx)));
   if (off > 0.8) err += (off - 0.8) * 0.35;
-  const sPass = lerp(0.075, 0.016, at.passe / 99) * err;
-  const sShot = lerp(0.075, 0.02, at.chute / 99) * err;
+  const sPass = (lerp(0.075, 0.016, at.passe / 99) * err) / aimOf(p);
+  const sShot = (lerp(0.075, 0.02, at.chute / 99) * err) / aimOf(p);
 
   if (hands) {
     // solta à frente das mãos
     const throwIn = restart === "throwIn";
-    b.pos.x = clamp(p.pos.x + dx * 0.55, -HL + 0.2, HL - 0.2);
-    b.pos.z = clamp(p.pos.z + dz * 0.55, -HW + 0.05, HW - 0.05);
-    b.pos.y = throwIn ? 2.05 : 1.1;
+    if (throwIn) b.pos.x = clamp(p.pos.x + dx * 0.55, -HL + 0.2, HL - 0.2);
+    if (throwIn) b.pos.z = clamp(p.pos.z + dz * 0.55, -HW + 0.05, HW - 0.05);
+    if (throwIn) b.pos.y = 2.05;
   }
   const from: Vec3 = { ...b.pos };
   let vel: Vec3 = { x: 0, y: 0, z: 0 },
@@ -204,7 +209,7 @@ export function performKick(
   const valid = (id: number | undefined) => {
     if (id === undefined) return null;
     const q = s.players[id];
-    return q && q.team === p.team && !q.sentOff && q.id !== p.id ? id : null;
+    return q && q.team === p.team && !gone(q) && q.id !== p.id ? id : null;
   };
   const maxGround = header ? 13 : 25;
   const flat = (tx: number, tz: number, va: number) => {
@@ -226,6 +231,15 @@ export function performKick(
   };
   const inField = (v: number, m: number) => clamp(v, -m, m);
   const throwIn = restart === "throwIn";
+  // no controle manual quem recebe passa a obedecer à tecla, apontada para a frente do passe:
+  // não conta com ele continuar recuando
+  const recv = (q: PlayerState) => {
+    const back =
+      s.config.human[p.team] && s.config.humanMode !== "fight"
+        ? Math.min(0, q.vel.x * dx + q.vel.z * dz)
+        : 0;
+    return { x: q.vel.x - back * dx, z: q.vel.z - back * dz };
+  };
 
   if (type === "short" || (type === "through" && hands)) {
     targetId = valid(cmd.targetId) ?? pickTarget(s, p, dx, dz, "short", power);
@@ -233,14 +247,15 @@ export function performKick(
       tz = from.z + dz * (8 + power * 20);
     const va = 6.5 + power * 4.5;
     if (targetId !== null) {
-      const q = s.players[targetId];
+      const q = s.players[targetId],
+        rv = recv(q);
       tx = q.pos.x;
       tz = q.pos.z;
       for (let i = 0; i < 3; i++) {
         const d = hyp(tx - from.x, tz - from.z),
           t = groundTime(d, Math.min(maxGround, groundSpeed(d, va)), va);
-        tx = inField(q.pos.x + q.vel.x * t * 0.85, HL - 1);
-        tz = inField(q.pos.z + q.vel.z * t * 0.85, HW - 1);
+        tx = inField(q.pos.x + rv.x * t * 0.85, HL - 1);
+        tz = inField(q.pos.z + rv.z * t * 0.85, HW - 1);
       }
     }
     if (throwIn) lob(tx, tz, 0.3, 0.9, 13.5);
@@ -275,7 +290,7 @@ export function performKick(
       // melhor companheiro na área
       let bs = -Infinity;
       for (const q of s.players) {
-        if (q.team !== p.team || q.id === p.id || q.sentOff || q.index === 0) continue;
+        if (q.team !== p.team || q.id === p.id || gone(q) || q.index === 0) continue;
         const dg = hyp(gx - q.pos.x, q.pos.z);
         if (dg > 21 || distXZ(q.pos, p.pos) < 7) continue;
         const sc = nearestOpponent(s, q).d - dg * 0.35 + (q.pos.z * dz - 0) * 0.02;
@@ -296,14 +311,15 @@ export function performKick(
       dropY = cross ? 1.55 : 0.4;
     const vMax = throwIn ? 17 : header ? 15 : 33;
     if (targetId !== null) {
-      const q = s.players[targetId];
+      const q = s.players[targetId],
+        rv = recv(q);
       tx = q.pos.x;
       tz = q.pos.z;
       for (let i = 0; i < 2; i++) {
         const t = lobSpeed(hyp(tx - from.x, tz - from.z), angle, from.y, dropY).t;
         const k = cross ? 0.55 : 0.8;
-        tx = inField(q.pos.x + q.vel.x * t * k, HL - (cross ? 3.5 : 2));
-        tz = inField(q.pos.z + q.vel.z * t * k, HW - 1.5);
+        tx = inField(q.pos.x + rv.x * t * k, HL - (cross ? 3.5 : 2));
+        tz = inField(q.pos.z + rv.z * t * k, HW - 1.5);
       }
     }
     lob(tx, tz, angle, dropY, vMax);
@@ -355,7 +371,7 @@ export function performKick(
       ay = 0.4 + power * 1.3;
     }
     const d = Math.max(1, hyp(gx - from.x, az - from.z));
-    let v = lerp(14, 31.5, Math.pow(power, 0.8)) * lerp(0.86, 1.04, at.chute / 99);
+    let v = lerp(14, 31.5, Math.pow(power, 0.8)) * lerp(0.86, 1.04, at.chute / 99) * fitness(p);
     if (header) v = Math.min(v, lerp(11, 16, at.fisico / 99));
     // força demais manda por cima, e pesa mais de longe
     const over = Math.max(0, power - 0.86) / 0.14;
@@ -423,7 +439,7 @@ export function markOffside(s: MatchState, c: Ctx, p: PlayerState, restart: stri
   let a = -Infinity,
     b = -Infinity;
   for (const o of s.players) {
-    if (o.team === p.team || o.sentOff) continue;
+    if (o.team === p.team || gone(o)) continue;
     const x = o.pos.x * dir;
     if (x > a) {
       b = a;
@@ -434,7 +450,7 @@ export function markOffside(s: MatchState, c: Ctx, p: PlayerState, restart: stri
   const f = new Array<boolean>(22).fill(false);
   let any = false;
   for (const q of s.players) {
-    if (q.team !== p.team || q.id === p.id || q.sentOff) continue;
+    if (q.team !== p.team || q.id === p.id || gone(q)) continue;
     if (q.pos.x * dir > line) {
       f[q.id] = true;
       any = true;
@@ -457,4 +473,9 @@ export function handsAllowed(s: MatchState, c: Ctx, gk: PlayerState): boolean {
     s.ball.lastTouch === c.pass.by
   );
 }
-export const bodyHeight = (p: PlayerState) => (p.action === "slide" ? 0.55 : PLAYER.height);
+export const bodyHeight = (p: PlayerState) =>
+  p.action === "slide" || p.action === "down"
+    ? 0.55
+    : p.action === "ko" || p.action === "stretcher"
+      ? 0.4
+      : PLAYER.height;

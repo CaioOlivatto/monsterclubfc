@@ -6,7 +6,7 @@ import { getNextOfficialMatchForTrainer } from "./official-match.server";
 const sessionSchema = z.object({ access_token: z.string().min(20) });
 
 const CREATURE_COLUMNS =
-  "id, name, overall, suggested_position, attr_defender, attr_passar, attr_atacar, attr_tecnica, attr_forca, attr_pique, attr_maos, attr_concentracao, attr_elasticidade, injury_matches_remaining, retired";
+  "id, name, overall, suggested_position, attr_defender, attr_passar, attr_atacar, attr_tecnica, attr_forca, attr_pique, attr_maos, attr_concentracao, attr_elasticidade, injury_matches_remaining, injury_severity, element, retired";
 const TEAM_COLUMNS = "id, name, starter_key, dominant_element, colors, cpu_strength";
 
 // Dados para jogar a partida em campo com o clube do treinador. SOMENTE LEITURA:

@@ -3,8 +3,16 @@ import { stepBall } from "./ball.ts";
 import { BALL, DT, GOAL, PITCH } from "./constants.ts";
 import { emit, setAction } from "./ctx.ts";
 import type { Ctx } from "./ctx.ts";
-import type { MatchState, Phase, PlayerCommand, PlayerState, TeamId, Vec3 } from "./types.ts";
-import { clamp, distXZ, hyp, inGoalMouth, inOwnBox, other, ownGoalX } from "./util.ts";
+import type {
+  MatchState,
+  Phase,
+  PlayerCommand,
+  PlayerState,
+  StrikeLevel,
+  TeamId,
+  Vec3,
+} from "./types.ts";
+import { clamp, distXZ, hyp, inGoalMouth, inOwnBox, other, ownGoalX, gone } from "./util.ts";
 
 const L = PITCH.halfLength,
   W = PITCH.halfWidth,
@@ -33,7 +41,8 @@ function clearFlight(c: Ctx) {
   c.flight++;
 }
 function pickTaker(s: MatchState, phase: Phase, team: TeamId, pos: Vec3): number {
-  const men = s.players.filter((p) => p.team === team && !p.sentOff);
+  const men = s.players.filter((p) => p.team === team && !gone(p));
+  if (!men.length) return s.players.find((p) => p.team === team && !p.sentOff)?.id ?? team * 11;
   if (phase === "goalKick") return men[0].id;
   const out = men.filter((p) => p.index !== 0);
   if (!out.length) return men[0].id;
@@ -79,11 +88,11 @@ export function kickoff(s: MatchState, c: Ctx, team: TeamId): void {
   let mate = -1,
     md = Infinity;
   for (const p of s.players) {
-    if (p.sentOff) continue;
+    if (gone(p)) continue;
     const d = s.attackDir[p.team];
     let x = Math.min(p.slot.x - 0.24, -0.03) * L * 0.98;
     if (p.index === 0) x = -0.96 * L;
-    let z = p.slot.z * W * 0.92;
+    const z = p.slot.z * W * 0.92;
     if (p.team !== team && hyp(x, z) < PITCH.circle + 0.6)
       x = -Math.sqrt(Math.max(0, (PITCH.circle + 0.6) ** 2 - z * z));
     p.pos = { x: x * d, y: 0, z: z * d };
@@ -106,33 +115,30 @@ export function kickoff(s: MatchState, c: Ctx, team: TeamId): void {
   emit(s, c, { type: "kickoff", team });
 }
 
+/** Falta de `p` em `victim`: para o lance e marca a cobrança. Cartão é com o juiz (referee.ts). */
 export function commitFoul(
   s: MatchState,
   c: Ctx,
   p: PlayerState,
   victim: PlayerState,
-  slide: boolean,
-  behind: boolean,
+  level?: StrikeLevel,
 ): void {
   if (s.phase !== "play") return;
   s.stats[p.team].fouls++;
   const pos = { ...victim.pos };
-  setAction(victim, "stumble", slide ? 1.2 : 0.8);
+  if (victim.action !== "down" && victim.outTime === 0) setAction(victim, "hit", 0.6);
+  p.strikeCooldown = Math.max(p.strikeCooldown, 3);
   emit(s, c, { type: "whistle", whistle: "short" });
   emit(s, c, {
     type: "foul",
+    level,
     team: p.team,
     player: p.id,
-    power: slide ? 0.9 : 0.5,
+    target: victim.id,
+    power: 0.7,
     pos: { ...pos },
   });
-  const pen = inOwnBox(s, p.team, pos.x, pos.z);
-  const r = c.rng(),
-    red = slide && behind ? 0.05 : 0,
-    yellow = slide ? (behind ? 0.62 : 0.3) : behind ? 0.16 : 0.06;
-  if (r < red) sendOff(s, c, p);
-  else if (r < red + yellow) giveYellow(s, c, p);
-  if (pen)
+  if (inOwnBox(s, p.team, pos.x, pos.z))
     startRestart(s, c, "penalty", victim.team, {
       x: ownGoalX(s, p.team) + s.attackDir[p.team] * PITCH.penaltySpot,
       y: R,
@@ -144,21 +150,6 @@ export function commitFoul(
       y: R,
       z: clamp(pos.z, -W + 0.5, W - 0.5),
     });
-}
-export function giveYellow(s: MatchState, c: Ctx, p: PlayerState): void {
-  p.yellows++;
-  s.stats[p.team].yellows++;
-  emit(s, c, { type: "yellow", team: p.team, player: p.id });
-  if (p.yellows >= 2) sendOff(s, c, p);
-}
-export function sendOff(s: MatchState, c: Ctx, p: PlayerState): void {
-  p.sentOff = true;
-  s.stats[p.team].reds++;
-  p.vel = { x: 0, y: 0, z: 0 };
-  p.pos = { x: -s.attackDir[p.team] * (3 + p.index), y: 0, z: -W - 5 };
-  setAction(p, "idle", 0);
-  if (s.controlled[p.team] === p.id) s.controlled[p.team] = null;
-  emit(s, c, { type: "red", team: p.team, player: p.id });
 }
 
 export function offsideCall(s: MatchState, c: Ctx, p: PlayerState): void {
@@ -195,6 +186,8 @@ function goal(s: MatchState, c: Ctx, sideX: number): void {
         ? c.pass.by
         : null;
   if (!own && by !== null) assist = by;
+  if (!own) s.players[who].xpFootball += 12;
+  if (assist !== undefined) s.players[assist].xpFootball += 8;
   s.score[team]++;
   s.stats[team].goals++;
   s.scorers.push({
@@ -365,7 +358,7 @@ export function updateRestart(s: MatchState, c: Ctx): boolean {
   const sp = s.setPiece!,
     b = s.ball,
     t = s.players[sp.taker];
-  if (t.sentOff) {
+  if (gone(t)) {
     sp.taker = pickTaker(s, sp.phase, sp.team, sp.pos);
     return false;
   }
@@ -383,17 +376,17 @@ export function updateRestart(s: MatchState, c: Ctx): boolean {
   const spot = takerSpot(s),
     near = hyp(t.pos.x - spot.x, t.pos.z - spot.z);
   sp.wait = Math.max(near < 0.5 ? 0 : 0.05, sp.wait - DT);
-  if (sp.wait <= 0 && s.phaseTime < 5.5)
+  if (sp.wait <= 0 && s.phaseTime < 7.2)
     for (const p of s.players) {
       // espera quem ainda está saindo da distância
-      if (p.sentOff || p.id === t.id || p.index === 0) continue;
+      if (gone(p) || p.id === t.id || p.index === 0) continue;
       const q = legalPos(s, p);
       if (q && hyp(q.x - p.pos.x, q.z - p.pos.z) > 0.12) {
         sp.wait = 0.05;
         break;
       }
     }
-  if (sp.wait > 0 && s.phaseTime > 7.5) {
+  if (sp.wait > 0 && s.phaseTime > 11) {
     t.pos.x = spot.x;
     t.pos.z = spot.z;
     sp.wait = 0;
@@ -416,7 +409,7 @@ export function updateRestart(s: MatchState, c: Ctx): boolean {
   if (sp.wait > 0) return false;
   for (const p of s.players) {
     // liberada: distância obrigatória de verdade
-    if (p.sentOff || p.id === t.id) continue;
+    if (gone(p) || p.id === t.id) continue;
     const q = legalPos(s, p);
     if (!q) continue;
     if (sp.phase === "penalty" && p.index === 0 && p.team !== sp.team) {
@@ -432,7 +425,7 @@ export function updateRestart(s: MatchState, c: Ctx): boolean {
 }
 
 export function updateClock(s: MatchState, c: Ctx): void {
-  if (s.phase === "goal" || s.phase === "halfTime" || s.phase === "fullTime") return;
+  if (["goal", "halfTime", "fullTime", "duel"].includes(s.phase)) return;
   s.clock += (DT * 45) / s.config.halfMinutes;
   const end = s.half * 2700;
   if (s.stoppage === 0 && s.clock > end - 60)

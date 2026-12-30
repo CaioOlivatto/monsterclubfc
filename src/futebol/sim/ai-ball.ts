@@ -2,8 +2,11 @@
 import type { KickCommand, KickType, MatchState, PlayerCommand, PlayerState } from "./types.ts";
 import { GOAL } from "./constants.ts";
 import type { AIMemory } from "./ai-team.ts";
+import { huntsFire, incoming } from "./ai-duel.ts";
+import { FURY, strongFoot } from "./fury.ts";
 import { gauss, rand } from "./ai-team.ts";
 import {
+  gone,
   HL,
   HW,
   clamp,
@@ -92,7 +95,7 @@ function carry(s: MatchState, m: AIMemory, p: PlayerState): Carry {
     let space = 12;
     for (let j = o0; j < o0 + 11; j++) {
       const o = s.players[j];
-      if (o.sentOff) continue;
+      if (gone(o)) continue;
       const rx = o.pos.x + o.vel.x * 0.25 - p.pos.x,
         rz = o.pos.z + o.vel.z * 0.25 - p.pos.z;
       const along = rx * x + rz * z;
@@ -150,6 +153,19 @@ export function withBall(s: MatchState, m: AIMemory, p: PlayerState): PlayerComm
     P.shield = press < 1.6;
     return move(P);
   }
+  // golpe vindo: sai de lado, ou antecipa a decisão para soltar o passe
+  const foe = incoming(s, p);
+  if (foe && s.t > P.dodgeAt) {
+    P.dodgeAt = s.t + 0.5;
+    const ex = p.pos.x - foe.pos.x,
+      ez = p.pos.z - foe.pos.z,
+      e = hyp(ex, ez) || 1;
+    P.mvx = ex / e;
+    P.mvz = ez / e;
+    P.sprint = true;
+    P.shield = false;
+    P.decideAt = Math.min(P.decideAt, s.t + 0.08);
+  }
   if (s.t < P.decideAt) return move(P);
   P.decideAt = s.t + lerp(0.42, 0.16, lvl) + rand(m) * 0.08;
 
@@ -195,6 +211,10 @@ export function withBall(s: MatchState, m: AIMemory, p: PlayerState): PlayerComm
 
   // ---- chutar
   const d = hyp(HL - u, v);
+  // barra cheia: quem chuta forte leva a bola até a distância do chute de fogo; os outros procuram um deles
+  const hunt = huntsFire(s, team),
+    mine = hunt && strongFoot(s, p);
+  if (mine && u > -5 && c.u > u) bestU += 0.05;
   if (d < 33 && u < HL - 0.8) {
     let block = 1,
       gkOff = 1;
@@ -203,7 +223,7 @@ export function withBall(s: MatchState, m: AIMemory, p: PlayerState): PlayerComm
       gz = -p.pos.z;
     for (let j = o0; j < o0 + 11; j++) {
       const o = s.players[j];
-      if (o.sentOff) continue;
+      if (gone(o)) continue;
       const rx = o.pos.x - p.pos.x,
         rz = o.pos.z - p.pos.z;
       const k = (rx * gx + rz * gz) / (d * d);
@@ -220,6 +240,7 @@ export function withBall(s: MatchState, m: AIMemory, p: PlayerState): PlayerComm
     // perto do gol sem ângulo para melhorar, o chute ganha
     let us = Math.min(xg, 0.9) * 1.5 + 0.018 + gauss(m) * noise * 1.6;
     if (d > 24) us -= 0.02;
+    if (hunt && d > 12) us -= 0.06; // guarda para o chute de fogo
     if (us > bestU && xg > 0.024) {
       bestU = us;
       act = "kick";
@@ -238,7 +259,7 @@ export function withBall(s: MatchState, m: AIMemory, p: PlayerState): PlayerComm
   for (let i = b0; i < b0 + 11; i++) {
     if (i === p.id) continue;
     const q = s.players[i];
-    if (q.sentOff) continue;
+    if (gone(q)) continue;
     const gk = isKeeper(i);
     if (gk && press > 4) continue;
     // visão de jogo: em nível baixo nem sempre enxerga a opção
@@ -250,6 +271,8 @@ export function withBall(s: MatchState, m: AIMemory, p: PlayerState): PlayerComm
     const D0 = hyp(q.pos.x - p.pos.x, q.pos.z - p.pos.z);
     if (D0 < 4.5 || D0 > 52) continue;
     const back = m.lastPasser === i ? 0.004 : 0;
+    const fire =
+      hunt && !mine && !gk && hyp(HL - qu, q.pos.z) < FURY.range + 8 && strongFoot(s, q) ? 0.05 : 0;
 
     const consider = (
       type: KickType,
@@ -285,7 +308,7 @@ export function withBall(s: MatchState, m: AIMemory, p: PlayerState): PlayerComm
         mv = (v + xv) / 2;
       const cost =
         lossCost(lofted ? xu : mu, lofted ? xv : mv) * lerp(2, 1.2, vert) * (1 - 0.3 * patience);
-      const ut = pr * val - (1 - pr) * cost + bonus - back + gauss(m) * noise;
+      const ut = pr * val - (1 - pr) * cost + bonus + fire * pr - back + gauss(m) * noise;
       if (ut > bestU) {
         bestU = ut;
         act = "kick";
@@ -350,7 +373,7 @@ export function withBall(s: MatchState, m: AIMemory, p: PlayerState): PlayerComm
       od = 9;
     for (let j = o0; j < o0 + 11; j++) {
       const q = s.players[j];
-      if (q.sentOff) continue;
+      if (gone(q)) continue;
       const e = hyp(q.pos.x - p.pos.x, q.pos.z - p.pos.z);
       if (e < od) {
         od = e;

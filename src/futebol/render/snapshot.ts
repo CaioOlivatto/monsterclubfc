@@ -15,14 +15,28 @@ export const ACTIONS: PlayerAction[] = [
   "hold",
   "throw",
   "celebrate",
+  "strike",
+  "heavy",
+  "special",
+  "hit",
+  "down",
+  "getup",
+  "block",
+  "grabbed",
+  "stance",
+  "flee",
+  "ko",
+  "stretcher",
 ];
 const ACTION_INDEX = Object.fromEntries(ACTIONS.map((a, i) => [a, i])) as Record<
   PlayerAction,
   number
 >;
 
-/** x y z facing vx vz ação tempo duração dx dy dz visível */
-export const P_STRIDE = 13;
+/** x y z facing vx vz ação tempo duração dx dy dz visível vida + 6 machucados (cara, braços E/D, tronco, pernas E/D) */
+export const P_STRIDE = 20;
+export const WOUND_AT = 14;
+const FALLEN: PlayerAction[] = ["ko", "down", "stretcher"];
 export const PLAYERS = 22;
 /** x y z vx vy vz spinX spinY spinZ na-mão */
 export const B_OFFSET = PLAYERS * P_STRIDE;
@@ -52,7 +66,17 @@ export class SnapshotBuffer {
       d[k + 9] = p.actionDir.x;
       d[k + 10] = p.actionDir.y;
       d[k + 11] = p.actionDir.z;
-      d[k + 12] = p.sentOff ? 0 : 1;
+      // o expulso sai andando à vista de todos até a lateral
+      const walks = p.outTime === Infinity && p.action === "run";
+      d[k + 12] = p.sentOff || (p.outTime > 0 && !walks && !FALLEN.includes(p.action)) ? 0 : 1;
+      d[k + 13] = p.health;
+      const w = p.wounds;
+      d[k + 14] = w ? w.face : 0;
+      d[k + 15] = w ? w.armL : 0;
+      d[k + 16] = w ? w.armR : 0;
+      d[k + 17] = w ? w.body : 0;
+      d[k + 18] = w ? w.legL : 0;
+      d[k + 19] = w ? w.legR : 0;
     }
     const b = o + B_OFFSET;
     const { pos, vel, spin, held } = s.ball;
@@ -96,7 +120,7 @@ export class SnapshotBuffer {
       const same = d[ka + 6] === d[kb + 6] && d[kb + 7] >= d[ka + 7];
       out[k + 6] = d[kb + 6];
       out[k + 7] = same ? out[k + 7] : d[kb + 7];
-      for (let f = 8; f < 13; f++) out[k + f] = d[kb + f];
+      for (let f = 8; f < P_STRIDE; f++) out[k + f] = d[kb + f];
     }
     const ba = oa + B_OFFSET,
       bb = ob + B_OFFSET;

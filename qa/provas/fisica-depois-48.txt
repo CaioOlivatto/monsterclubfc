@@ -1,0 +1,23 @@
+48 partidas de 4 min/tempo
+placares 1x0 0x1 1x2 1x3 0x3 4x1 2x3 1x1 1x2 2x1 2x0 3x3 2x2 3x2 2x4 1x2 0x2 0x2 3x0 3x1 2x3 1x1 2x2 2x2 2x1 6x0 0x3 1x1 2x1 2x0 4x2 0x3 1x3 3x4 1x2 4x2 0x1 1x2 3x3 1x1 0x0 2x1 1x2 5x1 1x1 5x1 2x3 2x1
+eventos {"kickoff":266,"pass":9733,"bounce":7626,"strike":722,"hit":1271,"down":161,"refIgnore":62,"tackle":138,"refWarn":25,"refStop":96,"whistle":1046,"foul":96,"freeKick":215,"yellow":56,"throwIn":260,"challenge":383,"challengeRefuse":241,"shot":615,"skill":356,"challengeAccept":121,"duelStart":121,"save":182,"catch":134,"ko":106,"injury":29,"ambulance":6,"duelEnd":120,"nearMiss":133,"goalKick":141,"kick":256,"net":304,"offside":123,"halfTime":48,"goal":170,"fullTime":48,"post":37,"corner":160,"block":65,"flee":15,"red":6,"refSendOff":6,"penalty":4,"refAttack":4,"suspension":1,"furyReady":1}
+achados {
+ "salto da bola": 2,
+ "jogador dentro da trave (passos)": 4,
+ "bola dentro de jogador: rival do dono": 1
+}
+exemplos {
+ "salto da bola": [
+  "seed 9003 t=294.98 play 0.33 m v=4.76 dono 15->19 held false->false",
+  "seed 9008 t=504.02 play 0.33 m v=3.10 dono 14->5 held false->false"
+ ],
+ "jogador dentro da trave (passos)": [
+  "seed 9010 t=68.82 play j1",
+  "seed 9022 t=279.75 play j0",
+  "seed 9032 t=64.75 play j12",
+  "seed 9032 t=64.87 play j13"
+ ],
+ "bola dentro de jogador: rival do dono": [
+  "seed 9017 t=376.47 play j19 d=0.33 y=0.11 acao pass"
+ ]
+}

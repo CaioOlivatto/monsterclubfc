@@ -39,4 +39,4 @@ supabase-dry-run.txt
 *.sw?
 backups/
 qa/som/*.wav
-qa/graficos/*.png
+qa/graficos/

@@ -1,0 +1,50 @@
+48 partidas de 4 min/tempo
+placares 3x3 3x1 0x3 6x2 1x2 4x2 1x2 3x4 2x0 2x2 2x0 4x1 0x1 1x4 0x0 6x2 1x1 0x1 1x1 1x1 3x0 2x3 1x2 1x2 0x1 1x2 2x3 4x1 4x4 0x0 2x1 0x2 0x2 0x2 4x1 2x2 1x1 1x3 2x1 1x1 2x0 3x1 0x5 1x1 2x0 1x3 1x4 0x2
+eventos {"kickoff":261,"pass":9715,"bounce":7859,"strike":700,"hit":1331,"down":166,"refIgnore":61,"skill":342,"challenge":372,"challengeAccept":131,"duelStart":129,"ko":111,"duelEnd":128,"shot":639,"refStop":93,"whistle":992,"foul":93,"penalty":6,"yellow":42,"goal":165,"net":309,"block":94,"flee":17,"catch":157,"save":190,"post":54,"challengeRefuse":228,"throwIn":212,"halfTime":48,"nearMiss":131,"goalKick":139,"kick":289,"corner":174,"freeKick":200,"refWarn":19,"offside":113,"tackle":101,"fullTime":48,"injury":30,"ambulance":4,"furyReady":2,"red":6,"refSendOff":6,"refAttack":2,"suspension":1}
+achados {
+ "jogadores sobrepostos (passos)": 647,
+ "salto da bola": 15,
+ "bola dentro do dono": 16,
+ "bola dentro de caído: rival do dono": 1,
+ "atravessou jogador: rival (bola solta)": 1,
+ "bola dentro de jogador: rival (bola solta)": 1,
+ "jogador dentro da trave (passos)": 1
+}
+exemplos {
+ "jogadores sobrepostos (passos)": [
+  "seed 9000 t=48.33 play 2/19 ko/run",
+  "seed 9000 t=48.35 play 2/19 ko/run",
+  "seed 9000 t=48.37 play 2/19 ko/run",
+  "seed 9000 t=48.38 play 2/19 ko/run",
+  "seed 9000 t=48.40 play 2/19 ko/run",
+  "seed 9000 t=48.42 play 2/19 ko/run"
+ ],
+ "salto da bola": [
+  "seed 9001 t=51.20 play 0.57 m v=15.71 dono null->null held false->false",
+  "seed 9002 t=325.12 play 0.39 m v=5.34 dono null->null held false->false",
+  "seed 9003 t=62.15 play 0.59 m v=15.58 dono null->null held false->false",
+  "seed 9006 t=514.75 play 0.41 m v=3.43 dono 19->2 held false->false",
+  "seed 9009 t=48.90 play 0.60 m v=16.91 dono null->null held false->false",
+  "seed 9010 t=178.92 play 0.55 m v=15.44 dono null->null held false->false"
+ ],
+ "bola dentro do dono": [
+  "seed 9002 t=102.23 play j4 d=0.18 y=1.10 acao run",
+  "seed 9004 t=174.73 play j6 d=0.19 y=0.96 acao run",
+  "seed 9007 t=516.75 play j19 d=0.19 y=1.06 acao run",
+  "seed 9010 t=441.48 play j13 d=0.18 y=1.21 acao run",
+  "seed 9012 t=357.83 play j3 d=0.19 y=1.11 acao run",
+  "seed 9028 t=471.28 play j12 d=0.15 y=1.05 acao run"
+ ],
+ "bola dentro de caído: rival do dono": [
+  "seed 9008 t=250.08 play j1 d=0.29 y=0.11 acao stumble"
+ ],
+ "atravessou jogador: rival (bola solta)": [
+  "seed 9010 t=178.92 play j12 y=1.78 strike"
+ ],
+ "bola dentro de jogador: rival (bola solta)": [
+  "seed 9014 t=158.80 play j5 d=0.29 y=1.81 acao run"
+ ],
+ "jogador dentro da trave (passos)": [
+  "seed 9032 t=259.15 play j9"
+ ]
+}

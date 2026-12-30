@@ -40,7 +40,37 @@ export interface Attrs {
   fisico: number;
   goleiro: number;
 }
+/** Arte marcial de cada jogador. Efeitos em sim/fight-styles.ts. */
+export type FightStyle =
+  | "jiujitsu"
+  | "wrestling"
+  | "kungfu"
+  | "muaythai"
+  | "sumo"
+  | "boxe"
+  | "judo"
+  | "karate"
+  | "capoeira"
+  | "taekwondo"
+  | "kravmaga";
+/** Atributos de luta 1..99, crescem separados dos de futebol. */
+export interface FightAttrs {
+  golpe: number;
+  resistencia: number;
+  tecnica: number;
+}
+export type InjurySeverity = "leve" | "moderada" | "grave";
+
 export interface PlayerDef {
+  /** id da criatura no clube, quando houver. */
+  sourceId?: string;
+  fight: FightStyle;
+  fightAttrs: FightAttrs;
+  /** já entrou lesionado: joga a 50%. */
+  injured?: boolean;
+  /** parte já machucada de quem entra lesionado; ausente = sorteada pela seed. */
+  injuredZone?: BodyZone;
+
   name: string;
   number: number;
   role: Role;
@@ -83,7 +113,20 @@ export type PlayerAction =
   | "catch"
   | "hold"
   | "throw"
-  | "celebrate";
+  | "celebrate"
+  // luta
+  | "strike" // golpe em campo ou rápido no duelo (arte em def.fight)
+  | "heavy" // golpe forte do duelo
+  | "special" // especial da arte
+  | "hit" // levou e cambaleou
+  | "down" // caído
+  | "getup"
+  | "block"
+  | "grabbed" // preso por agarrão
+  | "stance" // guarda no duelo
+  | "flee"
+  | "ko"
+  | "stretcher"; // saindo de ambulância
 
 export interface PlayerState {
   id: number; // 0..21 (0..10 = time 0; 11..21 = time 1; 0 e 11 goleiros)
@@ -104,6 +147,27 @@ export interface PlayerState {
   yellows: number;
   /** segundos até poder tocar na bola de novo (após chutar/ser desarmado). */
   touchCooldown: number;
+  /** 0..1. Machucado corre, passa e chuta pior. */
+  health: number;
+  /** segundos até poder bater de novo. */
+  strikeCooldown: number;
+  /** segundos restantes de lentidão / tontura. */
+  slow: number;
+  /** segundos fora de campo por nocaute; Infinity = não volta. 0 = em jogo. */
+  outTime: number;
+  knockouts: number;
+  injury: InjurySeverity | null;
+  /** machucados por parte do corpo, 0..1; só sobem durante a partida. Ausente = ileso. */
+  wounds?: Wounds;
+  /** parte do corpo da lesão desta partida. */
+  injuryZone?: BodyZone;
+  /** experiência ganha nesta partida, nos dois caminhos. */
+  xpFootball: number;
+  xpFight: number;
+  /** -1..1: fugir da briga derruba, vencer levanta; mexe em resistência e golpe até o fim da partida. Ausente = 0. */
+  morale?: number;
+  /** jogos de gancho por ter brigado com o juiz: 0, 4 ou 5. */
+  suspension?: number;
 }
 
 export interface BallState {
@@ -123,6 +187,8 @@ export type Phase =
   | "goalKick"
   | "freeKick"
   | "penalty"
+  | "duel"
+  | "card" // cena do cartão, jogo parado
   | "goal"
   | "halfTime"
   | "fullTime";
@@ -148,6 +214,16 @@ export interface PlayerCommand {
   kick?: KickCommand;
   tackle?: "stand" | "slide";
   /** drible: toque de lado/arrancada para passar pelo marcador. */
+  /** golpe da arte marcial em quem estiver à frente. */
+  strike?: boolean;
+  /** força do golpe em campo; ausente = 1. */
+  strikeLevel?: StrikeLevel;
+  /** soltar o chute de fogo, se FuryState deixar. */
+  fireShot?: boolean;
+  /** chama este rival (índice 0..21) para a briga. */
+  challenge?: number;
+  /** resposta de quem foi chamado. */
+  answer?: "accept" | "flee";
   skill?: { dirX: number; dirZ: number };
   /** só goleiro: ponto (z,y) na linha para onde mergulhar. */
   dive?: { z: number; y: number };
@@ -167,10 +243,39 @@ export interface HumanInput {
   shootDown: boolean;
   shootUp: boolean; // chute com força / (defesa) desarme em pé
   skill: boolean; // drible (borda)
+  strike: boolean; // golpe (borda)
+  strikeLevel?: StrikeLevel; // vale quando strike é true; ausente = 1
+  challenge?: boolean; // chamar o rival marcado para a briga (borda)
+  fire?: boolean; // pedir o chute de fogo (borda)
+  accept?: boolean; // aceitar a briga (borda)
+  flee?: boolean; // recusar o chamado / fugir do duelo (segurando)
   switchPlayer: boolean; // troca (borda)
 }
 
 export type MatchEventType =
+  | "strike" // tentou o golpe
+  | "hit" // acertou: player = quem bateu, target = quem levou, power = dano 0..1
+  | "block"
+  | "down"
+  | "ko"
+  | "challenge" // player chamou target para a briga
+  | "challengeAccept" // player aceitou
+  | "challengeRefuse" // player fugiu do chamado
+  | "refIgnore" // o juiz fingiu que não viu
+  | "refWarn" // advertência a player
+  | "refStop" // o juiz separou a briga ou parou o lance
+  | "refSendOff" // player expulso
+  | "refAttack" // player partiu para cima do juiz
+  | "suspension" // gancho definido; power = jogos / 5
+  | "furyReady" // barra do time cheia
+  | "fireShot" // player soltou o chute de fogo
+  | "fireGoal" // a bola afundou o goleiro no gol
+  | "fireSaved" // o goleiro segurou
+  | "duelStart"
+  | "duelEnd"
+  | "flee"
+  | "injury"
+  | "ambulance"
   | "whistle"
   | "kick"
   | "pass"
@@ -196,11 +301,25 @@ export type MatchEventType =
   | "kickoff"
   | "nearMiss"
   | "skill";
+export type BodyZone = "face" | "armL" | "armR" | "body" | "legL" | "legR";
+/** 0 = ileso; >= 0.35 marca visível (olho roxo, corte, braço ralado); >= 0.7 grave (sangue, braço caído, manca). */
+export type Wounds = Record<BodyZone, number>;
+
 export interface MatchEvent {
+  /** parte atingida, nos eventos hit, block, ko e injury. */
+  zone?: BodyZone;
+  /** força do golpe, nos eventos strike, hit, refIgnore, yellow e red. */
+  level?: StrikeLevel;
+  /** revide de quem apanhou primeiro: o juiz culpa quem começou. */
+  retaliation?: boolean;
   type: MatchEventType;
   t: number; // tempo de simulação
   team?: TeamId;
   player?: number; // autor (em goal: quem marcou; team = quem ganhou o gol)
+  target?: number;
+  fight?: FightStyle;
+  heavy?: boolean;
+  injury?: InjurySeverity;
   ownGoal?: boolean;
   assist?: number;
   /** intensidade 0..1 (som) */ power?: number;
@@ -222,6 +341,10 @@ export interface TeamStats {
   reds: number;
   saves: number;
   tackles: number;
+  strikes: number;
+  strikesHit: number;
+  duelsWon: number;
+  knockouts: number;
 }
 
 export interface MatchConfig {
@@ -232,6 +355,10 @@ export interface MatchConfig {
   /** minutos REAIS por tempo (1..15). */ halfMinutes: number;
   /** quem é humano por time; [true,false] = padrão. [false,false] = IA x IA (testes). */
   human: [boolean, boolean];
+  /** "fight": o time joga sozinho e o humano só comanda a luta. "full" (ou ausente): controle manual completo. */
+  humanMode?: "fight" | "full";
+  /** barra do chute de fogo com que cada time começa, 0..1 (compra futura). Ausente = 0. */
+  furyStart?: [number, number];
   seed: number;
 }
 
@@ -243,7 +370,152 @@ export interface SetPiece {
   /** segundos até liberar a cobrança (jogadores se posicionam). */ wait: number;
 }
 
+/** Golpe com movimento próprio: três por arte (rápido, forte, especial), na ordem de TECHNIQUES. */
+export type TechniqueId =
+  | "pegada"
+  | "queda"
+  | "mata_leao" // jiu-jitsu
+  | "gola"
+  | "entrada_pernas"
+  | "suplex" // wrestling
+  | "socos_corrente"
+  | "chute_rapido"
+  | "chute_voador" // kung fu
+  | "cotovelada"
+  | "canelada"
+  | "joelhada" // muay thai
+  | "tapas"
+  | "agarra_empurra"
+  | "empurrao" // sumô
+  | "jab"
+  | "cruzado"
+  | "gancho" // boxe
+  | "puxao"
+  | "ceifada"
+  | "projecao" // judô
+  | "soco_reto"
+  | "chute_frontal"
+  | "chute_lateral" // karatê
+  | "bencao"
+  | "rasteira"
+  | "meia_lua" // capoeira
+  | "chute_estalado"
+  | "chute_alto"
+  | "chute_giratorio" // taekwondo
+  | "palma"
+  | "dedo_no_olho"
+  | "golpe_garganta"; // krav maga
+
+export interface DuelHold {
+  /** quem domina. */
+  by: TeamId;
+  /** clinch e push em pé; ground e choke no chão. */
+  kind: "clinch" | "push" | "ground" | "choke";
+  t: number;
+  /** 0..1 até apagar, cair fora da roda ou soltar. */
+  progress: number;
+  /** 0..1 até quem está preso escapar. */
+  escape: number;
+}
+
+/** 1 leve: juiz quase não percebe, pouco dano. 2 médio: pode dar amarelo. 3 forte: derruba ou abre a briga, amarelo ou vermelho. */
+export type StrikeLevel = 1 | 2 | 3;
+
+/** Cena do cartão: o juiz vem, mostra, o jogador reage; o humano escolhe aceitar ou brigar com o juiz. */
+export interface CardScene {
+  player: number;
+  /** warning = só a bronca: nocaute que o juiz não viu. */
+  card: "yellow" | "red" | "warning";
+  /** vermelho por segundo amarelo. */
+  second: boolean;
+  stage: "arrive" | "show" | "react" | "choice" | "brawl" | "leave";
+  t: number;
+  human: boolean;
+  /** golpes que acertou no juiz. */
+  hits: number;
+}
+
+export interface RefereeState {
+  pos: Vec3;
+  vel: Vec3;
+  /** para onde olha, atan2(dirZ, dirX). */
+  facing: number;
+  /** risco para o lutador de cada time: 0 não vê (verde), 1 perto (amarelo), 2 olhando (vermelho). */
+  sight: [0 | 1 | 2, 0 | 1 | 2];
+  /** por jogador: deu nocaute e não foi expulso, então o juiz o persegue. */
+  marked?: boolean[];
+  /** quem começou, por dupla: chave agressor*22+alvo, valor = segundos restantes em que o alvo pode revidar sem culpa. */
+  provoked?: Record<number, number>;
+  /** 0..1 por jogador (22): paciência gasta; sobe a cada pancada vista, desce com o tempo. */
+  heat: number[];
+  warned: boolean[];
+  /** por time. */
+  sentOff: [number, number];
+  /** away = fingindo que não vê. */
+  look: "watch" | "calm" | "away";
+}
+
+export interface FuryState {
+  /** 0..1 por time. */
+  bar: [number, number];
+  used: [boolean, boolean];
+  /** todas as condições valem agora: quem pode soltar, ou null. */
+  shooter: [number | null, number | null];
+  active: { team: TeamId; player: number; stage: "charge" | "flight" | "impact"; t: number } | null;
+}
+
+export type DuelMove = "quick" | "heavy" | "special" | "block" | "flee";
+export interface DuelSide {
+  /** golpe em curso, para a animação; null = nenhum. */
+  technique?: TechniqueId | null;
+  player: number;
+  /** 0..1 fôlego: golpes gastam, parar e defender recupera. */
+  wind: number;
+  /** 0..1 enche batendo e apanhando; cheio libera o especial. */
+  special: number;
+  move: DuelMove | null;
+  moveTime: number;
+  /** 0..1 progresso da fuga (segurar o botão). */
+  flee: number;
+  /** segundos restantes com a visão atrapalhada (dedo no olho). Ausente = enxerga. */
+  blind?: number;
+  human: boolean;
+  hits: number;
+}
+export interface DuelState {
+  sides: [DuelSide, DuelSide]; // índice = time
+  t: number;
+  limit: number; // s
+  center: Vec3;
+  /** preparação, luta, desfecho */
+  stage: "intro" | "fight" | "outro";
+  winner: TeamId | null;
+  ending: "ko" | "flee" | "time" | "submission" | "ringout" | "referee" | null;
+  /** agarrados em pé ou no chão; null ou ausente = soltos. */
+  hold?: DuelHold | null;
+}
+
+/** Chamado para a briga, à espera da resposta; o jogo segue correndo. */
+export interface ChallengeState {
+  from: number;
+  to: number;
+  t: number;
+  /** s para responder; sem resposta conta como fuga. */
+  limit: number;
+}
+
 export interface MatchState {
+  referee?: RefereeState;
+  fury?: FuryState;
+  card?: CardScene | null;
+  /** chamado em aberto; null ou ausente = nenhum. */
+  challenge?: ChallengeState | null;
+  /** rival marcado como alvo do lutador de cada time humano. */
+  fightTarget?: [number | null, number | null];
+  /** fase "duel": luta 1 contra 1, jogo parado. */
+  duel: DuelState | null;
+  /** raiva por dupla: chave agressor*22+alvo, valor 0..1; 1 abre o duelo. */
+  anger: Record<number, number>;
   config: MatchConfig;
   t: number; // tempo de simulação (s)
   phase: Phase;

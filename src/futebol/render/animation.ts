@@ -1,6 +1,31 @@
 // Animação procedural: transforma o que a simulação diz em 14 matrizes de osso por personagem.
 import { BONE, BONE_COUNT, JOINT } from "./character-geometry.ts";
 import { ACTIONS } from "./snapshot.ts";
+import type { FightStyle, TechniqueId } from "../sim/types.ts";
+import {
+  BLOCK,
+  blendPose,
+  FAINT,
+  GRABBED,
+  HIT_ARM,
+  HIT_BODY,
+  HIT_FACE,
+  HIT_EYES,
+  HIT_THROAT,
+  HIT_LEG,
+  HOLD_BY,
+  HOLD_ON,
+  type HoldKind,
+  KNEEL,
+  LYING,
+  mirror,
+  OUT_COLD,
+  playClip,
+  type Pose,
+  PRONE,
+  STANCE,
+  TECH,
+} from "./fight-poses.ts";
 
 const PARENT = [-1, 0, 1, 1, 3, 1, 5, 0, 7, 8, 0, 10, 11, 0];
 const A = Object.fromEntries(ACTIONS.map((a, i) => [a, i])) as Record<
@@ -27,7 +52,39 @@ export interface CharInput {
   ballZ: number;
   /** mãos vão até a bola (segurando/arremessando). */ holding: boolean;
   /** a bola ainda está no pé: preparar o chute. */ windup: boolean;
+  style: FightStyle;
+  /** 0..1; perto do fim o personagem se curva. */ health: number;
+  /** machucados 0..1: cara, braço E, braço D, tronco, perna E, perna D. */ hurt: Float32Array;
+  /** onde pegou o último golpe: 0 não se sabe; 1 cara, 2 braço E, 3 braço D, 4 tronco, 5 perna E, 6 perna D. */ struck: number;
+  /** força da última pancada, 0..1. */ force: number;
+  /** golpe em curso; null = nenhum. */ tech: TechniqueId | null;
+  /** no duelo a base é a guarda da arte, não a corrida. */ bout: boolean;
+  hold: HoldKind | null;
+  /** quem domina o agarrado. */ lead: boolean;
+  /** 0..1: aperto de quem domina e fuga de quem está preso. */ progress: number;
+  escape: number;
+  /** segundos de agarrado: as joelhadas e as pancadas no chão saem no ritmo da simulação. */ holdT: number;
+  /** alvo de cada mão (E, D): x, y, z, peso. */ hands: Float32Array;
+  /** gesto do árbitro: 0 nenhum, 1 advertir, 2 cartão, 3 separar, 4 finge que não vê, 5 reclama, 6 furioso, 7 apanha recuando, 8 segura pelos braços. */ gesture: number;
+  gestureT: number;
+  /** socorrista segurando a maca. */ carry: boolean;
+  /** segundos até o golpe em andamento pegar. */ impact: number;
+  /** quem bateu está na frente (cai de costas) ou atrás (cai de bruços). */ front: boolean;
+  /** jeito de cair: 0 seco, 1 cambalhota (projeção), 2 pião (chute), 3 arremessado, 4 por cima de quem projeta, 5 levado ao chão, 6 pés para o alto, 7 desmaio. */ fall: number;
 }
+
+/** quanto o braço machucado pende em cada ação; fora da lista, o golpe manda. */
+const SLACK: Record<number, number> = {
+  [A.idle]: 1,
+  [A.run]: 1,
+  [A.kick]: 0.8,
+  [A.pass]: 0.8,
+  [A.stance]: 0.95,
+  [A.hit]: 0.7,
+  [A.block]: 0.6,
+  [A.flee]: 0.9,
+  [A.celebrate]: 0.9,
+};
 
 const clamp = (v: number, a = 0, b = 1) => Math.max(a, Math.min(b, v));
 const smooth = (v: number) => {
@@ -41,11 +98,49 @@ const X = (b: number) => b * 3,
   Y = (b: number) => b * 3 + 1,
   Z = (b: number) => b * 3 + 2;
 const LIFT = BONE_COUNT * 3;
-const POSE_SIZE = LIFT + 1;
+const GO = LIFT + 1;
+const POSE_SIZE = LIFT + 2;
+
+// Molas: quadril e pernas respondem na hora; tronco, braços e cabeça chegam depois e passam um pouco do ponto.
+const STIFF = new Float32Array(POSE_SIZE).fill(46),
+  DAMP = new Float32Array(POSE_SIZE).fill(0.95);
+for (const [b, w, z] of [
+  [BONE.chest, 40, 0.8],
+  [BONE.head, 32, 0.68],
+  [BONE.armL, 40, 0.74],
+  [BONE.armR, 40, 0.74],
+  [BONE.foreL, 38, 0.7],
+  [BONE.foreR, 38, 0.7],
+  [BONE.tail, 20, 0.5],
+])
+  for (let k = 0; k < 3; k++) {
+    STIFF[b * 3 + k] = w;
+    DAMP[b * 3 + k] = z;
+  }
+/** atraso médio das molas: os golpes são lidos um pouco à frente para o contato cair na hora certa */
+const LEAD = 0.034;
+const HIT: Record<number, Pose> = {
+  1: HIT_FACE,
+  2: mirror(HIT_ARM),
+  3: HIT_ARM,
+  4: HIT_BODY,
+  5: mirror(HIT_LEG),
+  6: HIT_LEG,
+  7: HIT_EYES,
+  8: HIT_THROAT,
+};
+const CARRIED: Pose = { ...OUT_COLD, Lx: 0.2, Rx: 0.2, lx: 0.1, rx: 0.1 };
+/** ações que entram devagar, como quem retoma o fôlego */
+const CALM = new Set([A.idle, A.run, A.stance, A.getup, A.celebrate, A.hold]);
 
 export class CharacterAnimator {
   private pose = new Float32Array(POSE_SIZE);
   private tgt = new Float32Array(POSE_SIZE);
+  private vel = new Float32Array(POSE_SIZE);
+  private since = 1;
+  private held: HoldKind | null = null;
+  private heldT = 0;
+  private step = 0;
   /** 3x4 por osso, no mundo. */
   private m = new Float32Array(BONE_COUNT * 12);
   private phase: number;
@@ -56,9 +151,35 @@ export class CharacterAnimator {
   private pvz = 0;
   private aim = 0;
   private seen = false;
+  private lying = false;
+  private hits = 0;
+  private prev = -1;
+  private prevTime = 0;
 
   constructor(private seed: number) {
     this.phase = seed * 1.7;
+  }
+
+  /** Tranco da pancada direto nas molas: a parte atingida vai primeiro e o corpo acompanha. */
+  kick(zone: number, force: number, front: boolean) {
+    const v = this.vel,
+      d = front ? 1 : -1,
+      f = 4 + 11 * force;
+    if (zone === 1) {
+      v[Z(BONE.head)] += d * f * 1.5;
+      v[Y(BONE.head)] += (this.hits % 2 ? 1 : -1) * f;
+      v[Z(BONE.chest)] += d * f * 0.5;
+    } else if (zone === 5 || zone === 6) {
+      v[Z(zone === 5 ? BONE.shinL : BONE.shinR)] -= f * 1.4;
+      v[X(BONE.pelvis)] += (zone === 5 ? -1 : 1) * f * 0.5;
+    } else if (zone === 2 || zone === 3) {
+      v[Y(BONE.chest)] += (zone === 2 ? 1 : -1) * f;
+      v[Z(zone === 2 ? BONE.armL : BONE.armR)] -= f;
+    } else {
+      v[Z(BONE.chest)] -= d * f;
+      v[Z(BONE.pelvis)] -= d * f * 0.4;
+      v[Z(BONE.head)] += d * f * 0.4;
+    }
   }
 
   /** Atualiza e grava as matrizes de pele em out[offset...] (3 linhas x 4 por osso). */
@@ -120,7 +241,9 @@ export class CharacterAnimator {
     };
     legs(BONE.thighL, BONE.shinL, BONE.footL, s, co, -1);
     legs(BONE.thighR, BONE.shinR, BONE.footR, -s, -co, 1);
-    const armAmp = lerp(0.35, 1.05, run) * w;
+    // cada um tem o seu jeito de correr
+    const own = Math.sin(this.seed * 5.3),
+      armAmp = lerp(0.35, 1.05, run) * w * (1 + 0.16 * own);
     p[Z(BONE.armL)] = -armAmp * s - 0.1 * run;
     p[Z(BONE.armR)] = armAmp * s - 0.1 * run;
     p[X(BONE.armL)] = 0.16 + breathe + 0.12 * run;
@@ -128,15 +251,47 @@ export class CharacterAnimator {
     p[Z(BONE.foreL)] = 0.3 + 1.25 * run * w - 0.3 * run * s;
     p[Z(BONE.foreR)] = 0.3 + 1.25 * run * w + 0.3 * run * s;
     p[Y(BONE.chest)] = (0.12 + 0.2 * run) * w * s;
-    p[Y(BONE.pelvis)] = -0.1 * w * s;
+    p[Y(BONE.pelvis)] = -(0.13 + 0.07 * run) * w * s;
     p[Z(BONE.pelvis)] = -0.05 * w - 0.13 * run - this.leanF * 0.6;
-    p[X(BONE.pelvis)] = this.leanS * 0.7;
+    // o peso passa para a perna de apoio; parado, troca de perna de vez em quando
+    const rest = Math.sin(now * 0.55 + this.seed * 3) * (1 - w);
+    p[X(BONE.pelvis)] = this.leanS * 0.7 + 0.05 * w * s + 0.045 * rest;
+    p[X(BONE.thighL)] -= 0.04 * rest;
+    p[X(BONE.thighR)] -= 0.04 * rest;
+    p[Z(BONE.shinL)] -= 0.16 * Math.max(0, rest);
+    p[Z(BONE.shinR)] -= 0.16 * Math.max(0, -rest);
     p[Z(BONE.chest)] = -0.05 - 0.1 * run + breathe;
     p[Z(BONE.head)] = 0.1 + 0.18 * run;
-    p[X(BONE.chest)] = Math.sin(ph) * 0.04 * w;
+    p[X(BONE.chest)] = -(0.05 + 0.03 * run) * s * w - 0.05 * rest;
     p[Z(BONE.tail)] = 0.15 * Math.sin(ph * 2) * w + 0.25 * run;
     p[Y(BONE.tail)] = Math.sin(now * 1.9 + this.seed) * 0.35 + 0.35 * s * w;
     p[LIFT] = 0.075 * run * Math.abs(co) ** 1.5 * w;
+
+    // Machucado na perna: manca do lado certo. No tronco: curvado, segurando as costelas
+    const H = c.hurt;
+    const limp = Math.max(smooth((H[4] - 0.3) / 0.45), smooth((H[5] - 0.3) / 0.45));
+    if (limp > 0) {
+      const right = H[5] >= H[4],
+        thigh = right ? BONE.thighR : BONE.thighL,
+        shin = right ? BONE.shinR : BONE.shinL,
+        foot = right ? BONE.footR : BONE.footL,
+        down = Math.max(0, right ? s : -s) * w;
+      p[Z(thigh)] *= 1 - 0.55 * limp;
+      p[Z(shin)] = lerp(p[Z(shin)], -0.3, 0.75 * limp);
+      p[Z(foot)] = lerp(p[Z(foot)], -0.12, 0.6 * limp);
+      p[X(BONE.pelvis)] += (right ? 1 : -1) * (0.05 + 0.24 * down) * limp;
+      p[X(BONE.chest)] -= (right ? 1 : -1) * 0.1 * limp;
+      p[LIFT] = p[LIFT] * (1 - limp) - 0.05 * down * limp;
+    }
+    const hunch = Math.max(smooth((H[3] - 0.3) / 0.45), 0.6 * smooth((0.25 - c.health) / 0.15));
+    if (hunch > 0) {
+      p[Z(BONE.pelvis)] -= 0.13 * hunch;
+      p[Z(BONE.chest)] -= 0.24 * hunch;
+      p[Z(BONE.head)] += 0.2 * hunch;
+      p[Z(BONE.armL)] = lerp(p[Z(BONE.armL)], 0.5, hunch);
+      p[Y(BONE.armL)] = -0.7 * hunch;
+      p[Z(BONE.foreL)] = lerp(p[Z(BONE.foreL)], 1.75, hunch);
+    }
 
     // Olhar na bola
     let look = Math.atan2(c.ballZ - c.z, c.ballX - c.x) - this.facing;
@@ -145,6 +300,16 @@ export class CharacterAnimator {
 
     if (c.keeper && (c.action === A.idle || c.action === A.run))
       this.keeperReady(p, 1 - 0.75 * run);
+
+    // No duelo a base é a guarda, com passos curtos: nenhum golpe passa pela pose de corrida
+    if (
+      c.bout &&
+      c.action !== A.flee &&
+      c.action !== A.celebrate &&
+      c.action !== A.idle &&
+      c.action !== A.run
+    )
+      this.guard(p, c, now, speed, fwd, side, dt);
 
     // --- Ações por cima, com entrada e saída suaves ---
     const dur = c.dur > 0 ? c.dur : 0;
@@ -338,6 +503,110 @@ export class CharacterAnimator {
         set(Z(BONE.foreR), lerp(0.9, 0.1, rel));
         break;
       }
+      case A.strike:
+      case A.heavy:
+      case A.special: {
+        const total = Math.max(dur || 0.6, c.impact + 0.12),
+          at = Math.min(total, c.time + LEAD);
+        const u = at < c.impact ? at / c.impact : 1 + (at - c.impact) / (total - c.impact);
+        // em campo entra e sai da corrida; no duelo começa e termina na guarda
+        const k = c.bout ? 1 : smooth(at / 0.07) * smooth((total - at) / 0.16);
+        if (c.tech) playClip(p, LIFT, TECH[c.tech], STANCE[c.style], u, k);
+        break;
+      }
+      case A.stance:
+        if (!c.bout) this.guard(p, c, now, speed, fwd, side, dt);
+        break;
+      case A.hit: {
+        const len = dur || 0.55,
+          k =
+            Math.max(dur ? 0 : 0.35, smooth((len - c.time) / (len * 0.75))) *
+            (0.55 + 0.45 * c.force);
+        const pose = HIT[c.struck] ?? (this.hits % 2 ? HIT_BODY : HIT_FACE);
+        blendPose(p, LIFT, pose, pose, 0, k);
+        if (!c.front) p[Z(BONE.pelvis)] = lerp(p[Z(BONE.pelvis)], -0.45, k);
+        // passo para trás para não cair, e a cabeça roda quando a pancada foi forte
+        const back = Math.sin(Math.PI * clamp(c.time / 0.36)) * c.force;
+        p[Z(BONE.thighR)] -= 0.45 * back;
+        p[Z(BONE.shinR)] -= 0.35 * back;
+        p[X(BONE.head)] +=
+          0.28 * Math.sin(c.time * 11) * k * smooth((c.time - 0.12) / 0.2) * c.force;
+        p[X(BONE.chest)] += 0.1 * Math.sin(c.time * 7 + 1) * k * c.force;
+        break;
+      }
+      case A.down:
+      case A.ko: {
+        const cold = c.action === A.ko;
+        const rest = cold ? OUT_COLD : c.front ? LYING : PRONE;
+        const span = [0.38, 0.52, 0.52, 0.52, 0.5, 0.42, 0.42, 0.95][c.fall],
+          f = clamp(c.time / span),
+          k = smooth(c.time / 0.07);
+        const from = c.fall === 7 ? FAINT : c.front || cold ? HIT_FACE : HIT_BODY;
+        const spin = this.lying ? 1 : f;
+        if (c.fall === 7 && spin < 1) {
+          // apaga: primeiro os joelhos, depois o corpo escorre para o chão
+          blendPose(p, LIFT, FAINT, rest, smooth((f - 0.42) / 0.58), smooth(c.time / 0.22));
+          break;
+        }
+        blendPose(p, LIFT, from, rest, this.lying ? 1 : f * f, k);
+        if (spin < 1) {
+          if (c.fall === 4)
+            p[Z(BONE.pelvis)] = lerp(-0.2, rest.pz! - Math.PI * 2, smooth(spin * 0.94 + 0.06));
+          else if (c.fall === 6) {
+            // os pés saem do chão antes do tronco descer
+            const e = Math.sin(Math.PI * spin);
+            p[Z(BONE.thighL)] += 0.9 * e;
+            p[Z(BONE.thighR)] += 1.2 * e;
+          } else if (c.fall === 1) p[Z(BONE.pelvis)] = lerp(0.2, rest.pz! + Math.PI * 2, spin);
+          else if (c.fall === 2) p[Y(BONE.pelvis)] = Math.PI * 2 * smooth(spin);
+          else if (c.fall === 3) p[Z(BONE.pelvis)] = lerp(0.2, rest.pz! + Math.PI * 2, spin);
+          hop = Math.sin(Math.PI * spin) * [0.12, 0.75, 0.38, 0.6, 0.95, 0.4, 0.42, 0][c.fall];
+        } else {
+          // quica uma vez na grama
+          const q = (c.time - span) / 0.2;
+          if (q < 1 && !this.lying) hop = 0.07 * Math.sin(Math.PI * q);
+          p[X(BONE.head)] += 0.16 * Math.sin(now * 3 + this.seed);
+        }
+        break;
+      }
+      case A.getup: {
+        const len = dur || 0.8,
+          q = clamp(c.time / len);
+        const lie = c.front ? LYING : PRONE;
+        if (q < 0.5) blendPose(p, LIFT, lie, KNEEL, smooth(q / 0.5), 1);
+        else blendPose(p, LIFT, KNEEL, KNEEL, 0, 1 - smooth((q - 0.55) / 0.45));
+        break;
+      }
+      case A.block: {
+        blendPose(p, LIFT, BLOCK, BLOCK, 0, smooth(c.time / 0.07));
+        break;
+      }
+      case A.grabbed: {
+        const k = smooth(c.time / 0.1),
+          b = c.time * 13;
+        blendPose(p, LIFT, GRABBED, GRABBED, 0, k);
+        // esperneia tentando sair
+        p[X(BONE.pelvis)] += 0.16 * Math.sin(b) * k;
+        p[Y(BONE.chest)] += 0.25 * Math.sin(b * 0.8) * k;
+        p[X(BONE.head)] += 0.25 * Math.sin(b + 1) * k;
+        break;
+      }
+      case A.flee: {
+        const k = smooth(c.time / 0.15),
+          b = now * 15 + this.seed;
+        set(Z(BONE.armL), 2.6 + 0.35 * Math.sin(b), k);
+        set(Z(BONE.armR), 2.6 - 0.35 * Math.sin(b), k);
+        set(X(BONE.armL), 0.6, k);
+        set(X(BONE.armR), -0.6, k);
+        set(Z(BONE.foreL), 0.4, k);
+        set(Z(BONE.foreR), 0.4, k);
+        set(Z(BONE.chest), 0.1, k);
+        set(Y(BONE.head), 0.9 * Math.sin(now * 3), k);
+        break;
+      }
+      case A.stretcher:
+        blendPose(p, LIFT, CARRIED, CARRIED, 0, 1);
+        break;
       case A.celebrate: {
         const kind = Math.floor(this.seed) % 3,
           k = smooth(c.time / 0.25);
@@ -373,14 +642,73 @@ export class CharacterAnimator {
       }
     }
 
-    // Filtro curto: nenhuma troca de estado dá "pulo"
-    const q = this.seen ? 1 - Math.exp(-dt / 0.03) : 1;
-    for (let i = 0; i < POSE_SIZE; i++) this.pose[i] += (p[i] - this.pose[i]) * q;
+    if (c.hold) {
+      hop = 0;
+      this.grapple(p, c, now, dt);
+    } else this.held = null;
+    if (c.gesture) this.signal(p, c.gesture, c.gestureT);
+
+    // Braço grave: cai junto ao corpo, mesmo na guarda
+    const limb = SLACK[c.action] ?? 0;
+    if (limb > 0 && !c.holding && !c.hold)
+      for (const right of [false, true]) {
+        const d = limb * smooth((H[right ? 2 : 1] - 0.6) / 0.15);
+        if (d <= 0) continue;
+        const arm = right ? BONE.armR : BONE.armL,
+          fore = right ? BONE.foreR : BONE.foreL;
+        p[Z(arm)] = lerp(p[Z(arm)], 0.06 + 0.12 * s * w - p[Z(BONE.chest)] * 0.8, d);
+        p[X(arm)] = lerp(p[X(arm)], right ? -0.06 : 0.06, d);
+        p[Y(arm)] = lerp(p[Y(arm)], 0, d);
+        p[Z(fore)] = lerp(p[Z(fore)], 0.12, d);
+        p[X(fore)] = lerp(p[X(fore)], 0, d);
+        p[Y(fore)] = lerp(p[Y(fore)], 0, d);
+      }
+    if (c.carry)
+      for (const right of [false, true]) {
+        const arm = right ? BONE.armR : BONE.armL,
+          fore = right ? BONE.foreR : BONE.foreL;
+        p[Z(arm)] = 0.12;
+        p[X(arm)] = right ? -0.08 : 0.08;
+        p[Z(fore)] = 0.2;
+      }
+
+    this.lying =
+      c.hold === "ground" || c.hold === "choke"
+        ? true
+        : c.action === A.down || c.action === A.ko
+          ? this.lying || c.time > 0.6
+          : false;
+    const fresh = c.action !== this.prev || c.time < this.prevTime - 1e-3;
+    if (c.action === A.hit && fresh) this.hits++;
+    this.since = fresh ? 0 : this.since + dt;
+    this.prev = c.action;
+    this.prevTime = c.time;
+    // giros completos seguem pelo caminho curto
+    for (const i of [Y(BONE.pelvis), Z(BONE.pelvis)]) {
+      const turn = Math.round((p[i] - this.pose[i]) / (Math.PI * 2));
+      if (turn) this.pose[i] += turn * Math.PI * 2;
+    }
+
+    // Molas em cada articulação: preparo, passagem e recuo com peso, sem salto entre estados
+    if (!this.seen) {
+      this.pose.set(p);
+      this.vel.fill(0);
+    } else {
+      const soft = CALM.has(c.action) || c.hold ? lerp(0.36, 1, smooth(this.since / 0.34)) : 1;
+      const n = dt > 0.05 ? 3 : dt > 0.02 ? 2 : 1,
+        h = Math.min(dt, 0.1) / n;
+      for (let e = 0; e < n; e++)
+        for (let i = 0; i < POSE_SIZE; i++) {
+          const o = STIFF[i] * soft;
+          this.vel[i] += ((p[i] - this.pose[i]) * o * o - 2 * DAMP[i] * o * this.vel[i]) * h;
+          this.pose[i] += this.vel[i] * h;
+        }
+    }
     this.aim += (holdArms - this.aim) * (this.seen ? 1 - Math.exp(-dt / 0.06) : 1);
     this.seen = true;
 
     this.solve(c, hop);
-    if (this.aim > 0.02) this.reach(c);
+    if (this.aim > 0.02 || c.hands[3] > 0.02 || c.hands[7] > 0.02) this.reach(c);
     // matriz de pele = osso * T(-articulação)
     const m = this.m;
     for (let b = 0; b < BONE_COUNT; b++) {
@@ -396,6 +724,222 @@ export class CharacterAnimator {
         out[o + r * 4 + 2] = cc;
         out[o + r * 4 + 3] = m[i + r * 4 + 3] - (a * j[0] + bb * j[1] + cc * j[2]);
       }
+    }
+  }
+
+  /** Guarda viva: respira, balança conforme a arte e anda em passos curtos na direção do movimento. */
+  private guard(
+    p: Float32Array,
+    c: CharInput,
+    now: number,
+    speed: number,
+    fwd: number,
+    side: number,
+    dt: number,
+  ) {
+    const b = now * 4.4 + this.seed,
+      bob = Math.sin(b);
+    blendPose(p, LIFT, STANCE[c.style], STANCE[c.style], 0, 1);
+    p[LIFT] = 0;
+    if (c.style === "capoeira") {
+      // ginga: as pernas trocam de lado e o braço protege o rosto
+      const g = Math.sin(now * 3.1 + this.seed);
+      p[Z(BONE.thighL)] = 0.35 + 0.65 * g;
+      p[Z(BONE.shinL)] = -0.8 - 0.35 * g;
+      p[Z(BONE.thighR)] = 0.35 - 0.65 * g;
+      p[Z(BONE.shinR)] = -0.8 + 0.35 * g;
+      p[Y(BONE.pelvis)] = -0.35 * g;
+      p[Z(BONE.armL)] = 0.5 - 1.0 * g;
+      p[Z(BONE.armR)] = 0.5 + 1.0 * g;
+      p[Z(BONE.foreL)] = 1 - 0.6 * g;
+      p[Z(BONE.foreR)] = 1 + 0.6 * g;
+      p[X(BONE.pelvis)] = 0.14 * g;
+    } else if (c.style === "taekwondo" || c.style === "boxe") {
+      p[LIFT] += Math.abs(bob) * 0.05;
+      p[Z(BONE.foreL)] += 0.12 * bob;
+      p[Z(BONE.foreR)] -= 0.12 * bob;
+      p[X(BONE.chest)] += 0.09 * Math.sin(b * 0.5);
+    } else if (c.style === "muaythai") {
+      const tap = Math.max(0, bob);
+      p[Z(BONE.thighL)] += 0.35 * tap;
+      p[Z(BONE.shinL)] -= 0.45 * tap;
+    } else {
+      p[Z(BONE.shinL)] -= 0.07 * bob;
+      p[Z(BONE.shinR)] -= 0.07 * bob;
+      p[Z(BONE.armL)] += 0.1 * Math.sin(b * 0.6);
+      p[Z(BONE.armR)] -= 0.1 * Math.sin(b * 0.6 + 0.8);
+    }
+    // cansado respira fundo com o corpo todo
+    const tired = 0.03 + 0.06 * clamp(1 - c.health);
+    p[Z(BONE.chest)] += tired * Math.sin(now * 3.2 + this.seed);
+    p[X(BONE.pelvis)] += 0.045 * Math.sin(now * 1.3 + this.seed);
+    const w = smooth((speed - 0.12) / 0.7);
+    this.step += dt * (3 + speed * 4.5) * w;
+    if (w <= 0) return;
+    const s = Math.sin(this.step),
+      co = Math.cos(this.step),
+      f = clamp(fwd / 2.2, -1, 1) * w,
+      o = clamp(side / 2.2, -1, 1) * w;
+    for (const [thigh, shin, foot, q, lift] of [
+      [BONE.thighL, BONE.shinL, BONE.footL, s, Math.max(0, co)],
+      [BONE.thighR, BONE.shinR, BONE.footR, -s, Math.max(0, -co)],
+    ]) {
+      p[Z(thigh)] += 0.34 * q * f + 0.3 * lift * w;
+      p[X(thigh)] -= 0.22 * q * o;
+      p[Z(shin)] -= 0.55 * lift * w;
+      p[Z(foot)] += 0.15 * lift * w;
+    }
+    p[Z(BONE.pelvis)] -= 0.12 * f;
+    p[X(BONE.pelvis)] += 0.1 * o;
+    p[LIFT] += 0.02 * w * Math.abs(s);
+  }
+
+  /** Preso ou dominando: os dois fazem força, e quem está quase saindo se mexe mais. */
+  private grapple(p: Float32Array, c: CharInput, now: number, dt: number) {
+    const k = c.hold!,
+      pose = c.lead ? HOLD_BY[k] : HOLD_ON[k];
+    if (this.held !== k) {
+      this.held = k;
+      this.heldT = 0;
+      this.since = 0;
+    }
+    this.heldT += dt;
+    blendPose(p, LIFT, pose, pose, 0, 1);
+    const f = c.lead ? 0.35 + 0.65 * c.progress : 0.4 + 0.6 * c.escape,
+      a = now * (c.lead ? 5 : 7.5) + this.seed,
+      s = Math.sin(a) * f,
+      q = Math.sin(a * 0.63 + 1) * f;
+    if (c.lead && k === "clinch") {
+      const q2 = ((c.holdT + LEAD) / 0.6) % 1;
+      playClip(p, LIFT, TECH.joelhada, pose, q2 < 0.5 ? 1 + 1.4 * q2 : 0.4 + 1.2 * (q2 - 0.5), 1);
+      p[GO] = 0;
+      return;
+    }
+    if (c.lead && k === "ground") {
+      // mão que segura e mão que bate
+      const q2 = ((c.holdT + LEAD) / 0.8) % 1,
+        up = q2 < 0.55 ? smooth(q2 / 0.55) : 1 - smooth((q2 - 0.55) / 0.45);
+      p[Z(BONE.armR)] += 1.35 * up;
+      p[Z(BONE.foreR)] += 1.0 * up;
+      p[Y(BONE.chest)] -= 0.4 * up;
+      p[Z(BONE.chest)] += 0.15 * up;
+    }
+    if (c.lead) {
+      p[Z(BONE.chest)] += 0.07 * s;
+      p[X(BONE.pelvis)] += 0.06 * q;
+      p[Z(BONE.foreR)] += 0.1 * c.progress + 0.05 * s;
+      if (k === "push") {
+        // empurra em passos curtos
+        p[Z(BONE.thighL)] += 0.4 * Math.sin(a * 1.3);
+        p[Z(BONE.thighR)] -= 0.4 * Math.sin(a * 1.3);
+        p[Z(BONE.shinL)] -= 0.3 * Math.max(0, Math.cos(a * 1.3));
+        p[Z(BONE.shinR)] -= 0.3 * Math.max(0, -Math.cos(a * 1.3));
+      } else if (k === "choke") p[Z(BONE.pelvis)] += 0.1 * c.progress;
+    } else {
+      const tired = k === "choke" ? 1 - 0.75 * smooth((c.progress - 0.55) / 0.4) : 1;
+      p[X(BONE.pelvis)] += 0.16 * s * tired;
+      p[Y(BONE.chest)] += 0.24 * q * tired;
+      p[X(BONE.head)] += 0.2 * s * tired;
+      if (k === "ground" || k === "choke") {
+        // bate as pernas tentando virar o quadril
+        p[Z(BONE.thighL)] += 0.35 * s * tired;
+        p[Z(BONE.shinL)] -= 0.4 * Math.max(0, q) * tired;
+        p[Z(BONE.thighR)] -= 0.35 * q * tired;
+        p[Z(BONE.shinR)] -= 0.4 * Math.max(0, s) * tired;
+      }
+      if (k === "choke") {
+        // vai apagando: braços caem e a cabeça tomba
+        const out = 1 - tired;
+        p[Z(BONE.head)] -= 0.7 * out;
+        p[Z(BONE.foreL)] *= 1 - 0.7 * out;
+        p[Z(BONE.foreR)] *= 1 - 0.7 * out;
+        p[Z(BONE.armL)] *= 1 - 0.6 * out;
+        p[Z(BONE.armR)] *= 1 - 0.6 * out;
+      }
+    }
+  }
+
+  /** Gestos do árbitro. */
+  private signal(p: Float32Array, kind: number, t: number) {
+    const k = smooth(t / 0.18);
+    const set = (i: number, v: number) => {
+      p[i] = lerp(p[i], v, k);
+    };
+    if (kind === 2) {
+      // cartão erguido, a outra mão aponta
+      set(Z(BONE.armR), 2.95);
+      set(X(BONE.armR), -0.12);
+      set(Z(BONE.foreR), 0.08);
+      set(Z(BONE.armL), 1.3);
+      set(Z(BONE.foreL), 0.15);
+      set(Z(BONE.head), 0.15);
+    } else if (kind === 1) {
+      // dedo em riste, balançando
+      set(Z(BONE.armR), 1.5);
+      set(Z(BONE.foreR), 1.0 + 0.3 * Math.sin(t * 13));
+      set(Z(BONE.pelvis), -0.24 - 0.05 * Math.sin(t * 6.5));
+      set(Z(BONE.head), 0.12 + 0.1 * Math.sin(t * 13));
+      set(Z(BONE.armL), -0.2);
+      set(X(BONE.armL), 0.5);
+      set(Z(BONE.foreL), 1.5);
+    } else if (kind === 3) {
+      // braços abertos entre os dois
+      set(Z(BONE.armL), 0.25);
+      set(Z(BONE.armR), 0.25);
+      set(X(BONE.armL), 1.5);
+      set(X(BONE.armR), -1.5);
+      set(Z(BONE.foreL), 0.1);
+      set(Z(BONE.foreR), 0.1);
+    } else if (kind === 5) {
+      // braços abertos, palmas para cima, balança a cabeça
+      const q = Math.sin(t * 9);
+      set(Z(BONE.armL), 0.75 + 0.18 * q);
+      set(Z(BONE.armR), 0.75 + 0.18 * q);
+      set(X(BONE.armL), 0.75);
+      set(X(BONE.armR), -0.75);
+      set(Z(BONE.foreL), 1.05 - 0.25 * q);
+      set(Z(BONE.foreR), 1.05 - 0.25 * q);
+      set(Y(BONE.head), 0.35 * Math.sin(t * 7));
+      set(Z(BONE.chest), -0.12);
+    } else if (kind === 6) {
+      // mãos na cabeça, depois um soco no ar para baixo; repete enquanto sai
+      const u = t % 1.9,
+        a = smooth(u / 0.25) * (1 - smooth((u - 1) / 0.2)),
+        b = smooth((u - 1) / 0.12) * (1 - smooth((u - 1.5) / 0.3));
+      set(Z(BONE.armL), 0.2 + 2.2 * a);
+      set(Z(BONE.armR), 0.2 + 2.2 * a + 0.5 * b);
+      set(X(BONE.armL), 0.2 + 0.45 * a);
+      set(X(BONE.armR), -0.2 - 0.45 * a);
+      set(Z(BONE.foreL), 0.5 + 1.7 * a);
+      set(Z(BONE.foreR), 0.5 + 1.7 * a - 0.3 * b);
+      set(Z(BONE.chest), 0.12 * a - 0.4 * b);
+      set(Z(BONE.head), 0.3 * a - 0.3 * b);
+    } else if (kind === 7) {
+      // o juiz leva o golpe: tronco para trás, mãos à frente
+      const e = Math.exp(-t * 3.5);
+      set(Z(BONE.chest), 0.45 * e);
+      set(Z(BONE.head), 0.4 * e);
+      set(Z(BONE.armL), 1.25);
+      set(Z(BONE.armR), 1.25);
+      set(X(BONE.armL), 0.25);
+      set(X(BONE.armR), -0.25);
+      set(Z(BONE.foreL), 0.9);
+      set(Z(BONE.foreR), 0.9);
+    } else if (kind === 8) {
+      // segurança: braços à frente, segurando
+      set(Z(BONE.armL), 1.15);
+      set(Z(BONE.armR), 1.05);
+      set(X(BONE.armL), -0.15);
+      set(X(BONE.armR), 0.15);
+      set(Z(BONE.foreL), 0.55);
+      set(Z(BONE.foreR), 0.7);
+      set(Z(BONE.chest), -0.18);
+    } else {
+      // olha para o alto e coça a cabeça
+      set(Z(BONE.head), 0.5);
+      set(Z(BONE.armR), 2.3);
+      set(Z(BONE.foreR), 2.0 + 0.2 * Math.sin(t * 10));
+      set(X(BONE.armR), -0.5);
     }
   }
 
@@ -472,9 +1016,9 @@ export class CharacterAnimator {
         a20 = sf;
         a21 = 0;
         a22 = cf;
-        tx = c.x;
+        tx = c.x + cf * p[GO];
         ty = JOINT[0][1];
-        tz = c.z;
+        tz = c.z + sf * p[GO];
       } else {
         const k = par * 12,
           j = JOINT[b],
@@ -544,11 +1088,16 @@ export class CharacterAnimator {
       const hx = m[fore + 3] - m[fore + 1] * L2,
         hy = m[fore + 7] - m[fore + 5] * L2,
         hz = m[fore + 11] - m[fore + 9] * L2;
-      const bx = c.ballX - sf * s * 0.12,
-        by = c.ballY - 0.02,
-        bz = c.ballZ + cf * s * 0.12;
-      const near = clamp(1.7 - Math.hypot(c.ballX - sx, c.ballY - sy, c.ballZ - sz));
-      const w = this.aim * near;
+      const g = s < 0 ? 0 : 4,
+        grip = c.hands[g + 3] > 0.02;
+      const bx = grip ? c.hands[g] : c.ballX - sf * s * 0.12,
+        by = grip ? c.hands[g + 1] : c.ballY - 0.02,
+        bz = grip ? c.hands[g + 2] : c.ballZ + cf * s * 0.12;
+      const near = grip
+        ? clamp((1.15 - Math.hypot(bx - sx, by - sy, bz - sz)) / 0.4)
+        : clamp(1.7 - Math.hypot(c.ballX - sx, c.ballY - sy, c.ballZ - sz));
+      const w = (grip ? c.hands[g + 3] : this.aim) * near;
+      if (w <= 0) continue;
       let dx = lerp(hx, bx, w) - sx,
         dy = lerp(hy, by, w) - sy,
         dz = lerp(hz, bz, w) - sz;

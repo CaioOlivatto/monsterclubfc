@@ -11,7 +11,8 @@ import {
 } from "lucide-react";
 import { GameLogo } from "@/components/GameLogo";
 import { resolveKits, type Kit } from "../render/kits.ts";
-import type { TeamDef } from "../sim/types.ts";
+import { FIGHT_STYLES } from "../sim/fight-styles.ts";
+import type { FightStyle, TeamDef } from "../sim/types.ts";
 import { InputManager } from "./input.ts";
 import { Chip, CommandTable, Crest, FormationPicker, moveFocus, Panel, Primary } from "./parts.tsx";
 import { DIFFICULTIES, HALVES, QUALITIES, type MatchSettings } from "./settings.ts";
@@ -122,7 +123,7 @@ export function SetupScreen({
             </p>
             <h1 className="truncate text-base font-bold text-white sm:text-lg">{home.name}</h1>
             <p className="truncate text-[11px] text-slate-400">
-              {profile?.trainerName ?? "Você controla este time"}
+              {profile?.trainerName ?? "Este é o seu time"}
               {profile?.level != null ? ` · Nível ${profile.level}` : ""}
             </p>
             {profile?.xpPercent != null && (
@@ -175,6 +176,35 @@ export function SetupScreen({
             />
           </TeamCard>
         </div>
+
+        <Panel title="Como você quer jogar">
+          <div className="grid gap-2 sm:grid-cols-2">
+            {(
+              [
+                [
+                  "fight",
+                  "Comandar a luta",
+                  "O time joga sozinho. Você bate, chama para a briga, aceita ou foge.",
+                ],
+                [
+                  "full",
+                  "Controlar o futebol também",
+                  "Você corre, passa e chuta com o time, além de brigar.",
+                ],
+              ] as const
+            ).map(([id, name, hint]) => (
+              <Chip
+                key={id}
+                on={s.humanMode === id}
+                onClick={() => change({ humanMode: id })}
+                className="!px-3 py-2.5 text-left"
+              >
+                <span className="block text-base">{name}</span>
+                <span className="block text-xs font-medium text-slate-300">{hint}</span>
+              </Chip>
+            ))}
+          </div>
+        </Panel>
 
         <Primary onClick={start} className="h-14 text-lg uppercase tracking-[0.12em]">
           <Play className="h-5 w-5 fill-white" />
@@ -236,15 +266,25 @@ export function SetupScreen({
                 ))}
               </div>
             </Row>
+            <Row label="Sangue" hint="Desligado, os machucados aparecem sem sangue.">
+              <div className="grid grid-cols-2 gap-1.5">
+                <Chip on={s.blood} onClick={() => change({ blood: true })}>
+                  Ligado
+                </Chip>
+                <Chip on={!s.blood} onClick={() => change({ blood: false })}>
+                  Desligado
+                </Chip>
+              </div>
+            </Row>
             <Row label="Som">
               <VolumeControl volume={s.volume} muted={s.muted} change={change} />
             </Row>
           </Panel>
           <Panel title="Comandos">
-            <CommandTable />
+            <CommandTable mode={s.humanMode} />
             <p className="mt-2 text-xs text-slate-400">
-              Conecte o controle a qualquer momento. No celular, os botões aparecem na tela; jogue
-              deitado.
+              Conecte o controle a qualquer momento. Os botões da luta também aparecem na tela, para
+              mouse ou toque.
             </p>
           </Panel>
         </div>
@@ -333,8 +373,50 @@ function TeamCard({
           </div>
         ))}
       </div>
+      <Fighters team={team} />
       {children}
     </Panel>
+  );
+}
+/** Artes dos titulares: resumo sempre à vista, lista completa ao abrir. */
+function Fighters({ team }: { team: TeamDef }) {
+  const count = new Map<FightStyle, number>();
+  for (const p of team.players) count.set(p.fight, (count.get(p.fight) ?? 0) + 1);
+  const main = [...count].sort((a, b) => b[1] - a[1]).slice(0, 2),
+    power = Math.round(
+      team.players.reduce(
+        (a, p) => a + (p.fightAttrs.golpe + p.fightAttrs.resistencia + p.fightAttrs.tecnica) / 3,
+        0,
+      ) / team.players.length,
+    );
+  return (
+    <details className="mb-3 rounded-lg border border-slate-700/70 bg-slate-900/60 px-2.5 py-2">
+      <summary
+        data-nav
+        className="cursor-pointer rounded text-xs font-semibold text-slate-200 outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
+      >
+        Luta <b className="text-white">{power}</b>
+        <span className="text-slate-400">
+          {" "}
+          · {main.map(([f, n]) => `${n} de ${FIGHT_STYLES[f].name}`).join(", ")} · ver lutadores
+        </span>
+      </summary>
+      <ul className="mt-2 space-y-1">
+        {team.players.map((p, i) => (
+          <li key={i} className="grid grid-cols-[2.2rem_minmax(0,1fr)] gap-x-2 text-[11px]">
+            <span className="font-bold text-violet-300">{p.role}</span>
+            <p className="min-w-0">
+              <b className="text-white">{p.name}</b>{" "}
+              <span className="font-semibold text-cyan-200">{FIGHT_STYLES[p.fight].name}</span>
+              <span className="block text-slate-400">
+                {FIGHT_STYLES[p.fight].hint}
+                {p.injured ? " · lesionado, joga a 50%" : ""}
+              </span>
+            </p>
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }
 function Row({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {

@@ -3,10 +3,21 @@
 import { predictCross, predictPath } from "./ball.ts";
 import { DT, GOAL, PITCH, SPEED } from "./constants.ts";
 import { LOCKED } from "./ctx.ts";
+import { isFallen } from "./fight.ts";
 import type { Ctx } from "./ctx.ts";
 import { handsAllowed, performKick } from "./kick.ts";
 import type { KickCommand, MatchState, PlayerCommand, PlayerState, TeamId } from "./types.ts";
-import { clamp, distXZ, gauss, hyp, inOwnBox, lerp, nearestOpponent, ownGoalX } from "./util.ts";
+import {
+  gone,
+  clamp,
+  distXZ,
+  gauss,
+  hyp,
+  inOwnBox,
+  lerp,
+  nearestOpponent,
+  ownGoalX,
+} from "./util.ts";
 
 const L = PITCH.halfLength;
 export const HOLD_LIMIT = 5;
@@ -28,13 +39,13 @@ export function distribute(s: MatchState, p: PlayerState, forceLong = false): Ki
   let best: PlayerState | null = null,
     bs = -Infinity;
   for (const q of s.players) {
-    if (q.team !== p.team || q.id === p.id || q.sentOff) continue;
+    if (q.team !== p.team || q.id === p.id || gone(q)) continue;
     const d = distXZ(q.pos, p.pos),
       free = nearestOpponent(s, q).d;
     if (d < 7 || d > 34) continue;
     let lane = 9;
     for (const o of s.players) {
-      if (o.team === p.team || o.sentOff) continue;
+      if (o.team === p.team || gone(o)) continue;
       const ux = (q.pos.x - p.pos.x) / d,
         uz = (q.pos.z - p.pos.z) / d,
         rx = o.pos.x - p.pos.x,
@@ -59,7 +70,7 @@ export function distribute(s: MatchState, p: PlayerState, forceLong = false): Ki
   let far: PlayerState | null = null;
   bs = -Infinity;
   for (const q of s.players) {
-    if (q.team !== p.team || q.index === 0 || q.sentOff) continue;
+    if (q.team !== p.team || q.index === 0 || gone(q)) continue;
     const d = distXZ(q.pos, p.pos);
     if (d < 30 || d > 62) continue;
     const sc =
@@ -127,6 +138,18 @@ export function keeperCommand(s: MatchState, c: Ctx, team: TeamId, human: boolea
   }
   if (LOCKED(p)) return idle;
 
+  // goleiro também luta: bate em quem invade com a bola colada nele
+  if (s.phase === "play" && p.strikeCooldown <= 0 && b.owner !== null) {
+    const o = s.players[b.owner];
+    if (
+      o.team !== team &&
+      distXZ(o.pos, p.pos) < 1.25 &&
+      !isFallen(o) &&
+      c.rng() < 0.02 + 0.03 * lvl
+    )
+      return { ...idle, strike: true };
+  }
+
   const oppHas = b.owner !== null && s.players[b.owner].team !== team;
   const bd = hyp(b.pos.x - gx, b.pos.z);
 
@@ -177,10 +200,10 @@ export function keeperCommand(s: MatchState, c: Ctx, team: TeamId, human: boolea
     ) {
       let opp = Infinity;
       for (const o of s.players)
-        if (o.team !== team && !o.sentOff) opp = Math.min(opp, intercept(s, o, path).t);
+        if (o.team !== team && !gone(o)) opp = Math.min(opp, intercept(s, o, path).t);
       let mate = Infinity;
       for (const o of s.players)
-        if (o.team === team && o.id !== p.id && !o.sentOff)
+        if (o.team === team && o.id !== p.id && !gone(o))
           mate = Math.min(mate, intercept(s, o, path).t);
       if (me.t < opp - lerp(0.25, 0.05, lvl) && (hands || me.t < mate) && c.pass?.team !== team)
         return steer(p, me.x, me.z, true);
@@ -194,7 +217,7 @@ export function keeperCommand(s: MatchState, c: Ctx, team: TeamId, human: boolea
       od = hyp(o.pos.x - gx, o.pos.z);
     let cover = false;
     for (const m of s.players) {
-      if (m.team !== team || m.index === 0 || m.sentOff) continue;
+      if (m.team !== team || m.index === 0 || gone(m)) continue;
       if (
         (hyp(m.pos.x - gx, m.pos.z) < od - 0.5 && distXZ(m.pos, o.pos) < 6) ||
         distXZ(m.pos, b.pos) < 1.3
@@ -244,7 +267,7 @@ export function autoRestart(s: MatchState, c: Ctx, p: PlayerState): void {
     let best: PlayerState | null = null,
       bs = -Infinity;
     for (const q of s.players) {
-      if (q.team !== p.team || q.id === p.id || q.sentOff) continue;
+      if (q.team !== p.team || q.id === p.id || gone(q)) continue;
       const d = distXZ(q.pos, p.pos),
         sc = Math.min(8, nearestOpponent(s, q).d) - d * 0.35;
       if (d > 2.5 && sc > bs) {

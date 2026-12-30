@@ -1,6 +1,14 @@
 // Converte o clube real do Monster Club FC em um time da partida. Puro: não lê nem grava nada.
 import { FORMATIONS } from "../sim/formations.ts";
-import type { Attrs, FormationId, PlayerDef, Role, TeamDef } from "../sim/types.ts";
+import type {
+  Attrs,
+  FightAttrs,
+  FightStyle,
+  FormationId,
+  PlayerDef,
+  Role,
+  TeamDef,
+} from "../sim/types.ts";
 
 export type ClubElement = "fogo" | "agua" | "terra" | "ar" | "gelo";
 
@@ -19,7 +27,9 @@ export interface ClubCreature {
   attr_maos: number;
   attr_concentracao: number;
   attr_elasticidade: number;
+  element?: string | null;
   injury_matches_remaining: number | null;
+  injury_severity?: string | null;
   retired: boolean;
 }
 export interface ClubIdentity {
@@ -87,6 +97,48 @@ export function creatureAttrs(c: ClubCreature, keeper: boolean): Attrs {
   };
 }
 
+// Cada elemento puxa para artes que combinam com ele; a escolha é fixa por criatura.
+const ELEMENT_STYLES: Record<string, FightStyle[]> = {
+  fogo: ["boxe", "muaythai", "karate", "kungfu"],
+  agua: ["jiujitsu", "judo", "capoeira", "kungfu"],
+  terra: ["sumo", "wrestling", "judo", "boxe"],
+  ar: ["taekwondo", "capoeira", "kungfu", "karate"],
+  gelo: ["karate", "taekwondo", "jiujitsu", "wrestling"],
+};
+const KEEPER_STYLES: FightStyle[] = ["sumo", "judo", "jiujitsu", "wrestling"];
+
+function hash(text: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
+  return h >>> 0;
+}
+/** Arte marcial da criatura: sempre a mesma para o mesmo id, sem depender do banco. */
+export function creatureFightStyle(
+  id: string,
+  element: string | null | undefined,
+  keeper: boolean,
+): FightStyle {
+  // 11ª arte: um em cada nove, sem mexer na arte dos outros
+  if (!keeper && hash(id + ":krav") % 9 === 0) return "kravmaga";
+  const options = keeper
+    ? KEEPER_STYLES
+    : (ELEMENT_STYLES[element ?? ""] ?? Object.values(ELEMENT_STYLES).flat());
+  return options[hash(id) % options.length];
+}
+function fightAttrsFrom(
+  forca: number,
+  ataque: number,
+  defesa: number,
+  tecnica: number,
+  pique: number,
+): FightAttrs {
+  return {
+    golpe: clamp(forca * 0.7 + ataque * 0.3),
+    resistencia: clamp(forca * 0.75 + defesa * 0.25),
+    tecnica: clamp(tecnica * 0.5 + pique * 0.3 + defesa * 0.2),
+  };
+}
+
 const lineOf = (r: Role) =>
   r === "GOL"
     ? "GOL"
@@ -135,17 +187,27 @@ function identity(club: ClubIdentity) {
   };
 }
 
+export const isInjured = (c: ClubCreature) => Number(c.injury_matches_remaining) > 0;
+
+/** Titulares escalados que estão lesionados: o treinador decide se poupa ou joga a 50%. */
+export function injuredStarters(starters: ClubStarter[], roster: ClubCreature[]): ClubCreature[] {
+  const ids = new Set(starters.map((s) => s.creature_id));
+  return roster.filter((c) => ids.has(c.id) && !c.retired && isInjured(c));
+}
+
 /** Os 11 da Escalação, na ordem das vagas. Lesionados, aposentados e vagas vazias são trocados pelo melhor disponível. */
 export function clubToTeam(
   club: ClubIdentity,
   formation: string | null | undefined,
   starters: ClubStarter[],
   roster: ClubCreature[],
+  /** lesionados que o treinador mandou jogar assim mesmo, a 50%. */
+  playInjured: ReadonlySet<string> = new Set(),
 ): { team: TeamDef; formation: FormationId; replaced: number } {
   const id: FormationId =
     formation && formation in FORMATIONS ? (formation as FormationId) : "4-4-2";
   const slots = FORMATIONS[id];
-  const fit = roster.filter((c) => !c.retired && !(Number(c.injury_matches_remaining) > 0));
+  const fit = roster.filter((c) => !c.retired && (!isInjured(c) || playInjured.has(c.id)));
   const byId = new Map(fit.map((c) => [c.id, c]));
   if (fit.length < 11)
     throw new Error("Seu clube precisa de pelo menos 11 criaturas disponíveis para jogar.");
@@ -169,10 +231,20 @@ export function clubToTeam(
   const players: PlayerDef[] = slots.map((slot, i) => {
     const c = chosen[i]!;
     return {
+      sourceId: c.id,
       name: displayName(c.name),
       number: i + 1,
       role: slot.role,
       attrs: creatureAttrs(c, i === 0),
+      fight: creatureFightStyle(c.id, c.element, i === 0),
+      fightAttrs: fightAttrsFrom(
+        c.attr_forca,
+        c.attr_atacar,
+        c.attr_defender,
+        c.attr_tecnica,
+        c.attr_pique,
+      ),
+      injured: isInjured(c),
     };
   });
   return {
@@ -211,6 +283,8 @@ export function cpuTeam(
   formation: FormationId = "4-4-2",
 ): TeamDef {
   const s = clamp(strength);
+  const styles = Object.values(ELEMENT_STYLES).flat();
+  const own = ELEMENT_STYLES[KEY_ELEMENT[club.starterKey ?? ""] ?? club.element ?? ""] ?? styles;
   const players = FORMATIONS[formation].map((slot, i): PlayerDef => {
     const wobble = ((i * 37) % 7) - 3;
     const v = (k: keyof Attrs) => clamp(s + wobble + (BIAS[slot.role][k] ?? 0));
@@ -228,6 +302,20 @@ export function cpuTeam(
         fisico: v("fisico"),
         goleiro: slot.role === "GOL" ? v("goleiro") : 5,
       },
+      // metade do time luta na arte do elemento; o resto varia
+      fight:
+        i === 0
+          ? KEEPER_STYLES[hash(club.id) % KEEPER_STYLES.length]
+          : i % 2
+            ? own[(hash(club.id) + i) % own.length]
+            : styles[(hash(club.id) + i * 7) % styles.length],
+      fightAttrs: fightAttrsFrom(
+        v("fisico"),
+        v("chute"),
+        v("defesa"),
+        v("drible"),
+        v("velocidade"),
+      ),
     };
   });
   return { id: club.id, name: club.name, short: shortName(club.name), ...identity(club), players };

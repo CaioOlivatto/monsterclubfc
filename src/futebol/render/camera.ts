@@ -2,7 +2,20 @@
 import * as THREE from "three";
 import { PITCH } from "../sim/constants.ts";
 
-export type Shot = "live" | "celebrate" | "replaySide" | "replayGoal";
+export type Shot = "live" | "celebrate" | "duel" | "replaySide" | "replayGoal";
+/** Os dois lutadores vistos pela câmera. */
+export interface Bout {
+  ax: number;
+  az: number;
+  bx: number;
+  bz: number;
+  /** true: o primeiro fica sempre à esquerda da tela, nem que a câmera vá para o outro lado do campo */
+  lock: boolean;
+  /** altura para onde olha; null = a do duelo (m) */ look: number | null;
+  /** 0..1 aperta mais o quadro no especial. */ punch: number;
+  /** folga além dos pés de cada um: maior com alguém deitado (m) */ room: number;
+}
+const WIDE: Shot[] = ["live", "celebrate", "duel"];
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 
 /** Mola criticamente amortecida: suave e sem passar do ponto. */
@@ -45,6 +58,43 @@ export class CameraRig {
   private last: Shot | null = null;
   private goalSide = 1;
   private aspect = 16 / 9;
+  private duel = new Spring(0);
+  private punch = new Spring(0);
+  private dx = new Spring(0);
+  private dz = new Spring(0);
+  private angle = 0;
+  private want = 0;
+  private turn = 0.55;
+  private wide = new Spring(1.75);
+  private lift = new Spring(0.8);
+  private bout = false;
+  private trauma = 0;
+  private clock = 0;
+
+  /** Tremida curta: v entre 0 e 1. */
+  shake(v: number) {
+    this.trauma = Math.min(1, Math.max(this.trauma, v));
+  }
+  /** 0..1 quanto a câmera já fechou na briga. */
+  get closeness() {
+    return this.duel.x;
+  }
+
+  /** direção da câmera na briga, para o controle seguir a tela; null fora dela. */
+  get yaw(): number | null {
+    return this.bout ? this.angle : null;
+  }
+
+  /** próximo quadro fechado começa do zero: corte seco para outro assunto */
+  cut() {
+    this.bout = false;
+    this.duel.snap(1);
+  }
+
+  /** tela larga e baixa, de celular deitado */
+  get short() {
+    return this.aspect > 1.95;
+  }
 
   setAspect(a: number) {
     this.aspect = a;
@@ -62,11 +112,19 @@ export class CameraRig {
     return clamp(THREE.MathUtils.radToDeg(f), base, 52);
   }
 
-  update(shot: Shot, ball: Focus, subject: Focus | null, tight: boolean, dt: number) {
+  update(
+    shot: Shot,
+    ball: Focus,
+    subject: Focus | null,
+    tight: boolean,
+    dt: number,
+    bout: Bout | null = null,
+  ) {
     const cam = this.camera,
-      cut = this.last !== shot && !(this.last === "live" && shot === "celebrate");
+      cut = this.last !== shot && !(this.last && WIDE.includes(this.last) && WIDE.includes(shot));
     this.last = shot;
-    if (shot === "live" || shot === "celebrate") {
+    this.clock += dt;
+    if (WIDE.includes(shot)) {
       const lead = 0.5,
         x = clamp(ball.x + clamp(ball.vx * lead, -7, 7), -45, 45),
         z = clamp(ball.z + clamp(ball.vz * 0.25, -3, 3), -34, 34);
@@ -112,8 +170,78 @@ export class CameraRig {
         this.sx.snap(subject.x);
         this.sz.snap(subject.z);
       }
+      let fov = this.fov(26);
+      if (cut) this.duel.snap(0);
+      const inDuel = shot === "duel" && bout !== null;
+      if (inDuel) {
+        const mx = (bout.ax + bout.bx) / 2,
+          mz = (bout.az + bout.bz) / 2;
+        // de lado para os dois, com o primeiro à esquerda
+        let a = Math.atan2(bout.bx - bout.ax, -(bout.bz - bout.az));
+        if (!bout.lock && Math.sin(a) < 0) a += Math.PI;
+        if (!this.bout) {
+          this.angle = this.want = a;
+          this.dx.snap(mx);
+          this.dz.snap(mz);
+          // do outro lado do campo a câmera corta, em vez de atravessar os dois
+          if (Math.sin(a) < 0.3) this.duel.snap(1);
+        }
+        // a câmera fica parada; só gira, devagar, se eles saírem muito de lado
+        const sep = Math.hypot(bout.bx - bout.ax, bout.bz - bout.az);
+        const turn = (x: number, y: number) => Math.atan2(Math.sin(y - x), Math.cos(y - x));
+        if (sep > 0.5 && Math.abs(turn(this.want, a)) > 0.62) this.want = a;
+        const e = turn(this.angle, this.want);
+        // passaram um pelo outro: volta depressa para o lado certo
+        const rush = Math.abs(e) > 1.3 ? 2.6 : 0.55;
+        this.turn += (rush - this.turn) * Math.min(1, dt * 5);
+        this.angle += clamp(e * 1.6, -this.turn, this.turn) * dt;
+        this.wide.to(sep / 2 + bout.room, 0.45, dt);
+        this.dx.to(mx, 0.35, dt);
+        this.dz.to(mz, 0.35, dt);
+        this.punch.to(bout.punch, 0.22, dt);
+      }
+      if (this.bout && !inDuel && Math.sin(this.angle) < 0.3) this.duel.snap(0);
+      this.bout = inDuel;
+      const d = this.duel.to(inDuel ? 1 : 0, inDuel ? 0.55 : 0.95, dt);
+      if (d > 0.002) {
+        const k = clamp(d * d * (3 - 2 * d), 0, 1),
+          view = 30,
+          half = Math.tan(THREE.MathUtils.degToRad(view) / 2),
+          // celular em pé: afasta até caberem os dois
+          far =
+            Math.max(5.9, this.wide.x / (half * this.aspect)) *
+            (this.aspect > 1.95 ? 1.2 : 1) *
+            (1 - 0.09 * this.punch.x),
+          a = this.angle;
+        px += (this.dx.x + Math.cos(a) * far - px) * k;
+        py += (1.75 + far * 0.06 - py) * k;
+        const cz = this.dz.x + Math.sin(a) * far;
+        pz += (cz - pz) * k;
+        // perto da lateral sobe para olhar por cima das placas
+        py += Math.max(0, Math.abs(cz) - 34) * 0.45 * k;
+        lx += (this.dx.x - lx) * k;
+        // tela baixa (celular deitado): desce os lutadores para fora do painel
+        this.lift.to(
+          inDuel && bout.look !== null ? bout.look : this.aspect > 1.95 ? 1.2 : 0.8,
+          0.3,
+          dt,
+        );
+        ly += (this.lift.x - ly) * k;
+        lz += (this.dz.x - lz) * k;
+        fov += (view - fov) * k;
+      }
+      if (this.trauma > 0.01) {
+        const t = this.trauma * this.trauma,
+          far = Math.hypot(px - lx, pz - lz) * 0.016,
+          q = this.clock * 47;
+        px += Math.sin(q) * t * far;
+        py += Math.sin(q * 1.31 + 2) * t * far;
+        lx += Math.sin(q * 1.13 + 1) * t * far;
+        ly += Math.sin(q * 0.87 + 4) * t * far;
+        this.trauma *= Math.exp(-dt / 0.13);
+      }
       cam.position.set(px, py, pz);
-      cam.fov = this.fov(26);
+      cam.fov = fov;
       cam.lookAt(lx, ly, lz);
     } else {
       if (cut) {

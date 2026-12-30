@@ -270,9 +270,13 @@ export function createGoals() {
   let amp = 0,
     vel = 0,
     wave = 0,
-    wasIn = false;
+    wasIn = false,
+    sink = 0;
   return {
     group,
+    blast() {
+      sink = 1.6;
+    },
     update(ball: { x: number; y: number; z: number; vx: number }, dt: number, now: number) {
       const inside =
         Math.abs(ball.x) > PITCH.halfLength + 0.3 &&
@@ -291,13 +295,20 @@ export function createGoals() {
         wasIn = near;
         amp = Math.max(amp, Math.min(1, reach));
       } else wasIn = false;
+      if (sink > 0 && inside) {
+        // chute de fogo: a rede afunda com o goleiro e demora a voltar
+        sink -= dt;
+        amp = Math.max(amp, 1.15 * Math.min(1, sink * 2));
+        vel = Math.max(vel, 0);
+        wave = Math.max(wave, 0.3 * Math.min(1, sink));
+      }
       // mola amortecida em passos curtos
       for (let k = 0, h = Math.min(dt, 0.05) / 2; k < 2; k++) {
         vel += (-150 * amp - 7 * vel) * h;
         amp += vel * h;
       }
       wave *= Math.exp(-dt / 0.55);
-      netMat.uniforms.uAmp.value = Math.max(-0.35, Math.min(0.8, amp));
+      netMat.uniforms.uAmp.value = Math.max(-0.35, Math.min(sink > 0 ? 1.15 : 0.8, amp));
       netMat.uniforms.uWave.value = wave;
       netMat.uniforms.uT.value = now;
       (flags.material as THREE.ShaderMaterial).uniforms.uT.value = now;
@@ -363,9 +374,9 @@ export function createBall() {
   tex.needsUpdate = true;
   const geo = new THREE.SphereGeometry(BALL.radius, 24, 16);
   const mat = new THREE.ShaderMaterial({
-    uniforms: { uMap: { value: tex } },
+    uniforms: { uMap: { value: tex }, uFire: { value: 0 } },
     vertexShader: `varying vec2 vUv; varying vec3 n; void main(){ vUv = uv; n = mat3(modelMatrix) * normal; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.); }`,
-    fragmentShader: `uniform sampler2D uMap; varying vec2 vUv; varying vec3 n; void main(){ vec3 q = normalize(n); float l = .62 + .5 * max(0., dot(q, vec3(.28,.82,.5))) + .1 * q.y; gl_FragColor = vec4(texture2D(uMap, vUv).rgb * l, 1.); }`,
+    fragmentShader: `uniform sampler2D uMap; uniform float uFire; varying vec2 vUv; varying vec3 n; void main(){ vec3 q = normalize(n); float l = .62 + .5 * max(0., dot(q, vec3(.28,.82,.5))) + .1 * q.y; vec3 c = texture2D(uMap, vUv).rgb; gl_FragColor = vec4(mix(c * l, mix(vec3(1., .3, .03), vec3(1., .93, .55), c.g), uFire), 1.); }`,
   });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.renderOrder = 3;
@@ -374,6 +385,10 @@ export function createBall() {
     q = new THREE.Quaternion();
   return {
     mesh,
+    /** 0..1: bola em brasa. */
+    burn(v: number) {
+      mat.uniforms.uFire.value = v;
+    },
     update(
       x: number,
       y: number,
@@ -460,19 +475,14 @@ export function createGroundMarks() {
     group.add(m);
     return m;
   };
-  const rings = [make("#c084fc", false, 2.5), make("#38bdf8", false, 2.5)],
-    targets = [make("#fde047", true, 2.2), make("#fde047", true, 2.2)];
+  // amarelo é de quem joga; o segundo anel só aparece com duas pessoas
+  const rings = [make("#ffe100", false, 3), make("#38bdf8", false, 3)],
+    targets = [make("#e2e8f0", true, 2.2), make("#e2e8f0", true, 2.2)],
+    // rival marcado: tracejado e menor, forma diferente do anel cheio de quem joga
+    foeRing = make("#fb3b53", true, 1.9);
 
-  // seta flutuante sobre o controlado
-  const arrowGeo = new THREE.ConeGeometry(0.17, 0.26, 4).rotateX(Math.PI);
-  const arrows = ["#c084fc", "#38bdf8"].map((c) => {
-    const m = new THREE.Mesh(arrowGeo, new THREE.MeshBasicMaterial({ color: c }));
-    m.visible = false;
-    m.renderOrder = 5;
-    group.add(m);
-    return m;
-  });
-
+  const who = [-1, -1],
+    since = [0, 0];
   return {
     group,
     spots(src: Float32Array, bx: number, by: number, bz: number, strong: boolean) {
@@ -493,18 +503,32 @@ export function createGroundMarks() {
       a[o + 3] = Math.max(0.28, 0.75 - h * 0.05);
       data.needsUpdate = true;
     },
-    mark(side: 0 | 1, x: number, y: number, z: number, facing: number, now: number, on: boolean) {
-      const r = rings[side],
-        a = arrows[side];
-      r.visible = a.visible = on;
-      if (!on) return;
+    mark(side: 0 | 1, id: number, x: number, z: number, facing: number, now: number, on: boolean) {
+      const r = rings[side];
+      r.visible = on;
+      if (!on) {
+        who[side] = -1;
+        return;
+      }
+      // troca de lutador: o anel nasce grande e fecha em cima do novo
+      if (who[side] !== id) {
+        who[side] = id;
+        since[side] = now;
+      }
+      const e = Math.min(1, (now - since[side]) / 0.45),
+        size = 3 + 9 * (1 - e) * (1 - e) + Math.sin(now * 5) * 0.12;
+      r.scale.set(size, 1, size);
       r.position.set(x, 0.02, z);
       const u = (r.material as THREE.ShaderMaterial).uniforms;
       u.uDir.value = -facing;
       u.uArrow.value = 1;
       u.uT.value = now;
-      a.position.set(x, y + 2.28 + Math.sin(now * 5) * 0.05, z);
-      a.rotation.y = now * 2;
+    },
+    foe(x: number, z: number, now: number, on: boolean) {
+      foeRing.visible = on;
+      if (!on) return;
+      foeRing.position.set(x, 0.02, z);
+      (foeRing.material as THREE.ShaderMaterial).uniforms.uT.value = now;
     },
     target(side: 0 | 1, x: number, z: number, now: number, on: boolean) {
       const r = targets[side];
@@ -519,8 +543,7 @@ export function createGroundMarks() {
       blob.dispose();
       ig.dispose();
       mat.dispose();
-      arrowGeo.dispose();
-      [...rings, ...targets, ...arrows].forEach((m) => (m.material as THREE.Material).dispose());
+      [...rings, ...targets, foeRing].forEach((m) => (m.material as THREE.Material).dispose());
     },
   };
 }

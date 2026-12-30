@@ -37,7 +37,10 @@ function PlayPage() {
       >
         <FutebolGame teams={TEAMS} />
       </Suspense>
-      <BottomNav />
+      {/* a barra do jogo é clara; aqui ela acompanha o fundo escuro do estádio */}
+      <div className="contents [&_a:hover]:!text-white [&_a]:!text-slate-300 [&_nav]:!border-violet-500/35 [&_nav]:!bg-slate-950/92">
+        <BottomNav />
+      </div>
     </>
   );
 }

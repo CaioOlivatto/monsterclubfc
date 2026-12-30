@@ -31,9 +31,10 @@ Isso precisa entrar nos créditos e no executável da Fase 3.
 
 | Item | Arquivo | Origem |
 | --- | --- | --- |
-| Torcida, apito, chute, trave, rede e demais sons | `src/futebol/audio/synth.ts`, `audio.ts` | Sintetizados por código; nenhuma gravação ou amostra |
+| Torcida, apito, chute, trave, rede, golpes, sino, nocaute, sirene e demais sons | `src/futebol/audio/synth.ts`, `audio.ts` | Sintetizados por código; nenhuma gravação ou amostra |
 | Narração em texto | `src/futebol/audio/commentary.ts` | Escrita para o jogo |
-| Nomes, atributos e cores dos jogadores | `src/futebol/data/teams.ts` | Inventados para o jogo; sem busca formal de marcas |
+| Regras, golpes e textos das onze artes | `src/futebol/sim/fight-styles.ts` | Escritos para o jogo; os nomes das artes são termos comuns de esporte |
+| Nomes, atributos, artes e cores dos jogadores | `src/futebol/data/teams.ts` | Inventados para o jogo; sem busca formal de marcas |
 | Nomes dos times Chamas Rubras e Marés Profundas | `src/lib/starter-teams.ts` | Já existiam no Monster Club FC |
 
 ## Arte que já estava no repositório

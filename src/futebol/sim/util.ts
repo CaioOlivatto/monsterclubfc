@@ -36,6 +36,12 @@ export const inOwnBox = (s: MatchState, t: TeamId, x: number, z: number) =>
   Math.abs(x) <= PITCH.halfLength;
 export const inGoalMouth = (z: number, y: number) =>
   Math.abs(z) < GOAL.halfWidth && y < GOAL.height;
+/** em duelo no canto do lance (IA x IA): fora da jogada, mas o corpo continua lá. */
+export const fighting = new WeakSet<PlayerState>();
+/** não participa do futebol agora: saiu, nocauteado ou lutando à parte. */
+export const gone = (p: PlayerState): boolean => p.sentOff || p.outTime > 0 || fighting.has(p);
+/** machucado rende até 25% menos. */
+export const fitness = (p: PlayerState): number => 0.75 + 0.25 * clamp(p.health, 0, 1);
 export function nearestOpponent(
   s: MatchState,
   p: PlayerState,
@@ -43,7 +49,7 @@ export function nearestOpponent(
   let best: PlayerState | null = null,
     bd = Infinity;
   for (const o of s.players) {
-    if (o.team === p.team || o.sentOff) continue;
+    if (o.team === p.team || gone(o)) continue;
     const d = distXZ(o.pos, p.pos);
     if (d < bd) {
       bd = d;

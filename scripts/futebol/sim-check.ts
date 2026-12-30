@@ -7,7 +7,7 @@ import { BALL, DT, GOAL, PITCH, PLAYER, SPEED } from "../../src/futebol/sim/cons
 import { getCtx, setAction } from "../../src/futebol/sim/ctx.ts";
 import { performKick } from "../../src/futebol/sim/kick.ts";
 import { createMatch, drainEvents, EMPTY_INPUT, stepMatch } from "../../src/futebol/sim/match.ts";
-import { commitFoul, giveYellow, startRestart } from "../../src/futebol/sim/rules.ts";
+import { commitFoul, startRestart } from "../../src/futebol/sim/rules.ts";
 import { gainBall, startTackle } from "../../src/futebol/sim/players.ts";
 import type {
   BallState,
@@ -401,13 +401,13 @@ function rules(): void {
     check("impedido que não toca na bola não pune", !has(ev, "offside") && q.ball.owner === 8);
   }
 
-  console.log("\n== Faltas, cartões e pênalti");
+  console.log("\n== Faltas e pênalti (cobrança)");
   s = scene({ 5: [0, 0], 16: [1, 0], 17: [3, 2], 9: [10, 0], 11: [51, 0], 0: [-51, 0] }, [
     1.4,
     R,
     0,
   ]);
-  commitFoul(s, getCtx(s), s.players[5], s.players[16], false, false);
+  commitFoul(s, getCtx(s), s.players[5], s.players[16]);
   check(
     "falta dá tiro livre à vítima",
     s.phase === "freeKick" && s.setPiece?.team === 1 && s.stats[0].fouls === 1,
@@ -430,7 +430,7 @@ function rules(): void {
     R,
     5,
   ]);
-  commitFoul(s, getCtx(s), s.players[5], s.players[20], false, false);
+  commitFoul(s, getCtx(s), s.players[5], s.players[20]);
   check(
     "falta na área é pênalti",
     s.phase === "penalty" && s.setPiece?.team === 1 && Math.abs(s.setPiece.pos.x + L - 11) < 0.01,
@@ -444,11 +444,6 @@ function rules(): void {
     return s.phase !== "penalty";
   });
   check("só cobrador e goleiro na área; vira chute", clean && has(e, "shot"));
-  s = scene({ 5: [0, 0], 16: [1, 0], 0: [-50, 0], 11: [50, 0] }, [1, R, 0]);
-  giveYellow(s, getCtx(s), s.players[5]);
-  const y1 = s.players[5].sentOff;
-  giveYellow(s, getCtx(s), s.players[5]);
-  check("segundo amarelo expulsa", !y1 && s.players[5].sentOff && s.stats[0].reds === 1);
   let fouls = 0,
     cards = 0,
     wins = 0,
@@ -469,11 +464,11 @@ function rules(): void {
     if (has(ev, "foul")) fouls++;
     if (has(ev, "yellow") || has(ev, "red")) cards++;
     if (has(ev, "tackle")) wins++;
-    if (q.players[16].action === "stumble") down++;
+    if (q.players[16].action === "down") down++;
   }
   check(
-    "carrinho por trás derruba, dá falta e cartão",
-    fouls > 40 && cards > 15 && down > 50,
+    "carrinho por trás derruba e não é falta nem cartão",
+    fouls === 0 && cards === 0 && down > 40,
     `${fouls} faltas, ${cards} cartões, ${wins} limpos, ${down} quedas em 120`,
   );
   wins = 0;
@@ -494,8 +489,8 @@ function rules(): void {
     if (has(ev, "foul")) fouls++;
   }
   check(
-    "desarme em pé de frente funciona e raramente é falta",
-    wins > 45 && fouls < 20,
+    "desarme em pé de frente funciona e nunca é falta",
+    wins > 45 && fouls === 0,
     `${wins} ganhos, ${fouls} faltas em 120`,
   );
 

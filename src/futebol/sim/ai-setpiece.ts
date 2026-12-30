@@ -4,6 +4,8 @@ import type { AIMemory } from "./ai-team.ts";
 import { gauss, rand } from "./ai-team.ts";
 import { powerFor, shotCommand } from "./ai-ball.ts";
 import {
+  gone,
+  humanOf,
   HL,
   HW,
   clamp,
@@ -41,7 +43,7 @@ function layout(s: MatchState, m: AIMemory): void {
     const bu = sp.pos.x * dir,
       bv = sp.pos.z * dir,
       side = bv >= 0 ? 1 : -1;
-    const human = s.controlled[team];
+    const human = humanOf(s, team);
     const free: number[] = [];
     const set = (i: number, u: number, v: number): void => {
       T[i].x = u * dir;
@@ -52,7 +54,7 @@ function layout(s: MatchState, m: AIMemory): void {
         P = m.p[i];
       T[i].x = P.tx;
       T[i].z = P.tz; // padrão: o bloco normal
-      if (!isKeeper(i) && !p.sentOff && i !== sp.taker && i !== human) free.push(i);
+      if (!isKeeper(i) && !gone(p) && i !== sp.taker && i !== human) free.push(i);
     }
     /** preenche vagas com os mais aptos/próximos. */
     const fill = (
@@ -91,7 +93,7 @@ function layout(s: MatchState, m: AIMemory): void {
       const o0 = b0 === 0 ? 11 : 0;
       for (let j = o0; j < o0 + 11 && free.length > 1; j++) {
         const o = s.players[j];
-        if (isKeeper(j) || o.sentOff || j === sp.taker || T[j].x * dir > limitU) continue;
+        if (isKeeper(j) || gone(o) || j === sp.taker || T[j].x * dir > limitU) continue;
         const ox = T[j].x * 0.4 + o.pos.x * 0.6,
           oz = T[j].z * 0.4 + o.pos.z * 0.6;
         let best = -1,
@@ -302,7 +304,7 @@ function bestPass(
   let best: { to: number; u: number; k: KickCommand } | null = null;
   for (let i = b0; i < b0 + 11; i++) {
     const q = s.players[i];
-    if (i === p.id || q.sentOff || (isKeeper(i) && s.phase !== "kickoff")) continue;
+    if (i === p.id || gone(q) || (isKeeper(i) && s.phase !== "kickoff")) continue;
     if (isKeeper(i)) continue;
     const x = q.pos.x + q.vel.x * 0.4,
       z = q.pos.z + q.vel.z * 0.4;

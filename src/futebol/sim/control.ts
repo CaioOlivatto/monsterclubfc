@@ -3,6 +3,8 @@ import { predictPath } from "./ball.ts";
 import { GOAL, PITCH } from "./constants.ts";
 import { isRestart } from "./ctx.ts";
 import type { Ctx, HumanCtl } from "./ctx.ts";
+import { CALL_RANGE } from "./fight-styles.ts";
+import { fieldStrike, isFallen } from "./fight.ts";
 import { intercept, steer } from "./keeper.ts";
 import { canReach, isWide, pickTarget } from "./kick.ts";
 import { DT } from "./constants.ts";
@@ -15,7 +17,7 @@ import type {
   PlayerState,
   TeamId,
 } from "./types.ts";
-import { clamp, distXZ, hyp, ownGoalX } from "./util.ts";
+import { gone, clamp, distXZ, hyp, ownGoalX } from "./util.ts";
 
 const HL = PITCH.halfLength;
 export const FULL_CHARGE = 0.85; // s segurando = força máxima
@@ -29,10 +31,16 @@ export const newHuman = (): HumanCtl => ({
   helper: null,
   autoTackle: 0,
   sent: null,
+  strike: 0,
+  level: 1,
+  fire: 0,
+  wait: null,
+  hunt: null,
+  recent: [],
 });
 
 const men = (s: MatchState, t: TeamId) =>
-  s.players.filter((p) => p.team === t && !p.sentOff && p.index !== 0);
+  s.players.filter((p) => p.team === t && !gone(p) && p.index !== 0);
 
 /** quão bom é cada jogador para defender o lance agora (menor = melhor). */
 function defScore(s: MatchState, p: PlayerState): number {
@@ -64,7 +72,7 @@ export function updateSwitch(s: MatchState, c: Ctx, t: TeamId, input: HumanInput
   const h = c.human[t],
     b = s.ball;
   let cur = s.controlled[t];
-  if (cur !== null && s.players[cur].sentOff) cur = null;
+  if (cur !== null && gone(s.players[cur])) cur = null;
   h.switchLock = Math.max(0, h.switchLock - DT);
   const set = (id: number | null) => {
     if (id !== cur) {
@@ -140,7 +148,7 @@ function attackContext(s: MatchState, c: Ctx, p: PlayerState): boolean {
   if (c.pass && c.pass.team === p.team) return true;
   const d = distXZ(p.pos, b.pos);
   if (d > 7) return false;
-  return !s.players.some((o) => o.team !== p.team && !o.sentOff && distXZ(o.pos, b.pos) < d - 0.4);
+  return !s.players.some((o) => o.team !== p.team && !gone(o) && distXZ(o.pos, b.pos) < d - 0.4);
 }
 
 function buildKick(
@@ -253,6 +261,15 @@ export function humanCommand(s: MatchState, c: Ctx, t: TeamId, i: HumanInput): P
     cmd.kick = buildKick(s, p, f.type, f.power, stick ? mx : f.dirX, stick ? mz : f.dirZ);
     h.buffer = null;
   }
+  if (i.strike) {
+    h.strike = s.t + 0.2;
+    h.level = i.strikeLevel ?? 1;
+  }
+  if (h.strike > s.t && p.strikeCooldown <= 0 && s.phase === "play") {
+    cmd.strike = true;
+    cmd.strikeLevel = h.level;
+    h.strike = 0;
+  }
   if (i.skill && mine) cmd.skill = { dirX: mx, dirZ: mz };
   s.charge[t] = h.charging
     ? { type: h.charging.type, value: clamp(h.charging.t / FULL_CHARGE, 0, 1) }
@@ -287,11 +304,25 @@ export function humanCommand(s: MatchState, c: Ctx, t: TeamId, i: HumanInput): P
       const aim = mineToGet && distXZ(p.pos, b.pos) > 3.5 ? c.pass!.aim : null;
       const go = aim ? steer(p, aim.x, aim.z, true) : steer(p, k.x, k.z, true),
         stick = hyp(mx, mz);
+      // a tecla manda: ajuda só se concorda com ela; mantida desde o passe, apenas segura o passo
       const same = mineToGet && h.sent !== null && hyp(mx - h.sent.x, mz - h.sent.z) < 0.5;
-      const w = stick < 0.15 || same ? 1 : mineToGet ? 0.6 : 0.45;
-      cmd.moveX = go.moveX * w + mx * (1 - w);
-      cmd.moveZ = go.moveZ * w + mz * (1 - w);
-      cmd.sprint = i.sprint || (w === 1 && go.sprint) || c.pass?.type === "through";
+      const gl = hyp(go.moveX, go.moveZ),
+        agree = stick > 0 && gl > 0.05 ? (go.moveX * mx + go.moveZ * mz) / (gl * stick) : 0;
+      if (stick < 0.15) {
+        cmd.moveX = go.moveX;
+        cmd.moveZ = go.moveZ;
+        cmd.sprint = i.sprint || go.sprint;
+      } else if (same) {
+        // a tecla ainda é a da mira do passe: vai à bola, mas nunca no sentido contrário dela
+        const back = Math.min(0, (go.moveX * mx + go.moveZ * mz) / (stick * stick));
+        cmd.moveX = go.moveX - back * mx;
+        cmd.moveZ = go.moveZ - back * mz;
+        cmd.sprint = go.sprint;
+      } else if (agree > 0.6) {
+        cmd.moveX = go.moveX * 0.6 + mx * 0.4;
+        cmd.moveZ = go.moveZ * 0.6 + mz * 0.4;
+        cmd.sprint = i.sprint || (mineToGet && c.pass?.type === "through");
+      }
     } else if (b.owner !== null && !att) {
       const o = s.players[b.owner];
       if (i.passDown) {
@@ -353,4 +384,139 @@ export function helperCommand(s: MatchState, c: Ctx, p: PlayerState): PlayerComm
   const go = steer(p, b.pos.x + b.vel.x * la, b.pos.z + b.vel.z * la, true);
   if (d < 1.05 && !b.held && c.tackleCd[p.id] <= 0 && c.rng() < 0.06) go.tackle = "stand";
   return go;
+}
+
+/** o humano conduz o jogador no futebol? No modo "fight" a IA joga e ele só comanda a luta. */
+export const manual = (s: MatchState, t: TeamId): boolean =>
+  s.config.human[t] && s.config.humanMode !== "fight";
+
+/** rival marcado: o mais perto do lutador, ou o mais perto na direção apontada. */
+function markTarget(
+  s: MatchState,
+  p: PlayerState,
+  old: number | null,
+  mx: number,
+  mz: number,
+): number | null {
+  const stick = hyp(mx, mz);
+  let best: number | null = null,
+    bs = Infinity;
+  for (const o of s.players) {
+    if (o.team === p.team || gone(o)) continue;
+    const dx = o.pos.x - p.pos.x,
+      dz = o.pos.z - p.pos.z,
+      d = hyp(dx, dz) || 0.01;
+    let k = d - (o.id === old ? 1.8 : 0) + (isFallen(o) ? 3 : 0);
+    if (stick > 0.3) k += (1 - (dx * mx + dz * mz) / (d * stick)) * 9;
+    if (k < bs) {
+      bs = k;
+      best = o.id;
+    }
+  }
+  return best;
+}
+
+/** Comandos de luta do humano por cima do que o jogador já faria: bater, chamar, aceitar, fugir. */
+export function fightOverlay(s: MatchState, c: Ctx, t: TeamId, i: HumanInput): void {
+  const h = c.human[t],
+    auto = !manual(s, t),
+    ch = s.challenge;
+  const mine = ch && s.players[ch.to].team === t ? ch : null;
+  if (auto) {
+    let cur = s.controlled[t];
+    if (cur !== null && gone(s.players[cur])) cur = null;
+    if (mine)
+      cur = mine.to; // quem foi chamado aparece como o lutador
+    else if (cur === null || i.switchPlayer) {
+      // próximo lutador: perto da bola e sem repetir os últimos
+      if (cur !== null) h.recent = [cur, ...h.recent.filter((q) => q !== cur)].slice(0, 3);
+      const pool = men(s, t).sort((a, b) => distXZ(a.pos, s.ball.pos) - distXZ(b.pos, s.ball.pos));
+      cur = (pool.find((q) => q.id !== cur && !h.recent.includes(q.id)) ?? pool[0])?.id ?? null;
+      h.hunt = null;
+    }
+    s.controlled[t] = cur;
+  }
+  // a IA não chama ninguém para a briga em nome do humano
+  for (let q = t * 11; q < t * 11 + 11; q++) delete c.cmds[q].challenge;
+  // chute de fogo: vale para quem estiver com a bola, mesmo no modo luta
+  const F = s.fury;
+  // com a barra cheia o pedido fica armado até alguém poder soltar
+  if (i.fire) h.fire = s.t + (F && F.bar[t] >= 1 && !F.used[t] ? 5 : 0.35);
+  const shooter = s.fury?.shooter[t] ?? null;
+  if (h.wait && s.ball.owner !== h.wait.id) h.wait = null;
+  if (auto && shooter !== null) {
+    // o companheiro segura a bola um instante, uma vez por posse, para dar tempo de apertar
+    h.wait ??= { id: shooter, t: s.t };
+    if (s.t - h.wait.t < 1.8 && !c.pending[shooter]) {
+      delete c.cmds[shooter].kick;
+      delete c.cmds[shooter].skill;
+      c.cmds[shooter].shield = true;
+      c.cmds[shooter].sprint = false;
+    }
+  }
+  if (h.fire > s.t && shooter !== null) {
+    c.cmds[shooter].fireShot = true;
+    h.fire = 0;
+  }
+  const id = s.controlled[t],
+    marks = (s.fightTarget ??= [null, null]);
+  if (mine) {
+    // responde o chamado sem depender de quem está sendo controlado
+    const cmd = c.cmds[mine.to];
+    if (i.accept) cmd.answer = "accept";
+    else if (i.flee) cmd.answer = "flee";
+    else delete cmd.answer;
+  }
+  if (id === null || gone(s.players[id])) {
+    marks[t] = null;
+    h.hunt = null;
+    return;
+  }
+  const p = s.players[id];
+  if (!h.hunt || gone(s.players[h.hunt.target]))
+    marks[t] = markTarget(s, p, marks[t], i.moveX || 0, i.moveZ || 0);
+  const target = marks[t];
+  if (target === null) return;
+  const cmd = c.cmds[id],
+    o = s.players[target],
+    d = distXZ(p.pos, o.pos);
+  if (!auto) {
+    if (i.challenge) cmd.challenge = target;
+    return;
+  }
+  delete cmd.strike; // no modo luta quem decide bater com o lutador é o humano
+  delete cmd.challenge;
+  if (i.strike) h.hunt = { kind: "strike", target, until: s.t + 3.5, level: i.strikeLevel ?? 1 };
+  if (i.challenge) h.hunt = { kind: "call", target, until: s.t + 3.5, level: 1 };
+  const hunt = h.hunt;
+  if (!hunt) return;
+  if (hunt.until < s.t || s.phase !== "play") {
+    h.hunt = null;
+    return;
+  }
+  if (hunt.kind === "call" && d < CALL_RANGE - 0.5) {
+    cmd.challenge = target;
+    if (s.challenge || c.duelCd <= 0) h.hunt = null;
+    return;
+  }
+  const st = fieldStrike(p, hunt.level),
+    lead = clamp(d / 8, 0, 0.6) + st.windup * 0.5;
+  const go = steer(p, o.pos.x + o.vel.x * lead, o.pos.z + o.vel.z * lead, true);
+  cmd.moveX = go.moveX;
+  cmd.moveZ = go.moveZ;
+  cmd.sprint = d > 2;
+  delete cmd.skill;
+  delete cmd.tackle;
+  if (
+    hunt.kind === "strike" &&
+    d < st.reach + 0.6 &&
+    !isFallen(o) &&
+    p.strikeCooldown <= 0 &&
+    !(s.ball.held && s.ball.owner === o.id)
+  ) {
+    delete cmd.kick;
+    cmd.strike = true;
+    cmd.strikeLevel = hunt.level;
+    h.hunt = null;
+  }
 }

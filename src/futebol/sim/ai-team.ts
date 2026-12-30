@@ -1,8 +1,13 @@
 // Memória da IA e análise coletiva: previsão da bola, posse percebida, linha defensiva,
 // quem pressiona/cobre/marca, apoios, desmarques e entrada na área.
 import type { MatchState, PlayerState, TeamId } from "./types.ts";
+import { newBeaten, newDuelBrain } from "./ai-duel.ts";
+import type { Beaten, DuelBrain } from "./ai-duel.ts";
 import { DRAG, ROLL } from "./ball.ts";
 import {
+  gone,
+  humanOf,
+  offPitch,
   HL,
   HW,
   clamp,
@@ -46,6 +51,12 @@ export interface PlayerBrain {
   // defesa
   tackleAt: number;
   slideAt: number;
+  strikeAt: number;
+  callAt: number;
+  /** último alvo de golpe avaliado e reação a pancada repetida. */
+  strikeTo: number;
+  beat: Beaten;
+  dodgeAt: number;
   engageAt: number;
   // desmarque
   runUntil: number;
@@ -62,6 +73,7 @@ export interface TeamBrain {
   presser: number;
   cover: number;
   carrierFree: boolean;
+  driving: boolean;   // rival arrancando com a bola para o nosso gol
   lostAt: number; // quando perdeu a posse
   nextAt: number;
 }
@@ -95,6 +107,12 @@ export interface AIMemory {
   spAt: number;
   p: PlayerBrain[];
   team: [TeamBrain, TeamBrain];
+  /** luta: resposta ao chamado, intervalo entre chamados e leitura do duelo. */
+  answer: { from: number; to: number; last: number; at: number; yes: boolean } | null;
+  fight: [{ nextCall: number }, { nextCall: number }];
+  duel: [DuelBrain, DuelBrain];
+  /** recusas seguidas da IA a chamados do humano. */
+  refused: number;
 }
 
 export function rand(m: AIMemory): number {
@@ -121,6 +139,11 @@ const newPlayer = (): PlayerBrain => ({
   skillAt: 0,
   tackleAt: 0,
   slideAt: 0,
+  strikeAt: 0,
+  callAt: 0,
+  strikeTo: -1,
+  beat: newBeaten(),
+  dodgeAt: 0,
   engageAt: 0,
   runUntil: -1,
   runNext: 0,
@@ -136,6 +159,7 @@ const newTeam = (): TeamBrain => ({
   presser: -1,
   cover: -1,
   carrierFree: false,
+  driving: false,
   lostAt: -9,
   nextAt: -1,
 });
@@ -168,11 +192,16 @@ export function newMemory(seed: number): AIMemory {
     spAt: -9,
     p: Array.from({ length: 22 }, newPlayer),
     team: [newTeam(), newTeam()],
+    answer: null,
+    fight: [{ nextCall: 20 + ((seed >>> 3) % 40) }, { nextCall: 20 + ((seed >>> 9) % 40) }],
+    duel: [newDuelBrain(), newDuelBrain()],
+    refused: 0,
   };
 }
 function reset(m: AIMemory): void {
   const fresh = newMemory(0);
   fresh.rng = m.rng;
+  fresh.refused = m.refused;
   Object.assign(m, fresh);
 }
 
@@ -196,9 +225,10 @@ function predict(s: MatchState, m: AIMemory): void {
     vx = b.held ? 0 : o.vel.x;
     vz = b.held ? 0 : o.vel.z;
     for (let i = 0; i < PRED_N; i++) {
-      const k = Math.min(i * PRED_DT, 0.8);
-      m.bx[i] = x + vx * k;
-      m.bz[i] = z + vz * k;
+      // quem arranca é lido pela corrida inteira; quem está parado, só pelo próximo instante
+      const k = Math.min(i * PRED_DT, vx * vx + vz * vz > 14 ? 2.4 : 0.8);
+      m.bx[i] = clamp(x + vx * k, -HL, HL);
+      m.bz[i] = clamp(z + vz * k, -HW, HW);
       m.by[i] = 0.11;
     }
   } else {
@@ -239,7 +269,7 @@ function predict(s: MatchState, m: AIMemory): void {
     m.it[i] = 99;
     m.ix[i] = m.bx[PRED_N - 1];
     m.iz[i] = m.bz[PRED_N - 1];
-    if (p.sentOff) continue;
+    if (gone(p)) continue;
     const v = topSpeed(p) * 0.93;
     const px = p.pos.x + p.vel.x * 0.25,
       pz = p.pos.z + p.vel.z * 0.25;
@@ -304,7 +334,7 @@ export function offsideLine(s: MatchState, team: TeamId): number {
   const from = team === 0 ? 11 : 0;
   for (let j = from; j < from + 11; j++) {
     const o = s.players[j];
-    if (o.sentOff) continue;
+    if (offPitch(o)) continue;
     const u = o.pos.x * dir;
     if (u > a) {
       b = a;
@@ -327,7 +357,7 @@ function collective(s: MatchState, m: AIMemory, team: TeamId): void {
   const b0 = team === 0 ? 0 : 11;
   const o0 = team === 0 ? 11 : 0;
   const ball = s.ball;
-  const human = s.controlled[team];
+  const human = humanOf(s, team);
 
   if ((m.possTeam === team) !== T.inPoss && s.t - m.possSince >= reaction(s, team)) {
     T.inPoss = m.possTeam === team;
@@ -351,7 +381,7 @@ function collective(s: MatchState, m: AIMemory, team: TeamId): void {
     let best = -1,
       bt = 99;
     for (let i = b0; i < b0 + 11; i++) {
-      if (isKeeper(i) || s.players[i].sentOff || i === human) continue;
+      if (isKeeper(i) || gone(s.players[i]) || i === human) continue;
       let t = m.it[i];
       if (m.pass && m.pass.to === i) t -= 0.45;
       if (i === T.chaser) t -= 0.2;
@@ -370,10 +400,14 @@ function collective(s: MatchState, m: AIMemory, team: TeamId): void {
   let line = T.inPoss ? bu * 0.65 - 7 + st.linha * 7 : bu * 0.6 - 10 + st.linha * 8;
   if (!T.inPoss) {
     if (T.carrierFree && bu < 15) line -= 2.5 * lerp(0.4, 1, lvl);
+    // recua junto: quem conduz livre ou arrancando nunca encontra a linha rasa
+    const drive = oppHasIt ? clamp(-carrier!.vel.x * dir, 0, 8) : 0;
+    const depth = bu > -36 ? -2.5 + drive * lerp(0, 0.48, lvl) : 3;
+    line = Math.min(line, bu - depth);
     line = clamp(line, -45, 2);
     if (bu < -36) line = Math.min(line, Math.max(bu, -46.5));
   } else line = clamp(line, -40, 9);
-  const maxStep = 0.9;
+  const maxStep = T.inPoss ? 0.9 : 1.05;
   T.line = Math.abs(line - T.line) > 14 ? line : T.line + clamp(line - T.line, -maxStep, maxStep);
   const L = T.line;
 
@@ -417,7 +451,7 @@ function collective(s: MatchState, m: AIMemory, team: TeamId): void {
     if (isKeeper(i) || i === human || i === ball.owner) continue;
     const P = m.p[i];
     if (P.job === "chase" || P.job === "press" || P.job === "contain") continue;
-    const min = T.inPoss ? 7 : P.job === "mark" ? 1.5 : P.job === "cover" ? 3.5 : 7.5;
+    const min = T.inPoss ? 7 : P.job === "mark" ? 1.5 : P.job === "cover" ? 2.2 : 7.5;
     const dx = P.tx - cx,
       dz = P.tz - cz,
       d = hyp(dx, dz);
@@ -430,7 +464,7 @@ function collective(s: MatchState, m: AIMemory, team: TeamId): void {
     }
     if (P.job === "mark" || P.job === "run" || P.job === "box") continue;
     for (let j = b0; j < b0 + 11; j++) {
-      if (j === i || isKeeper(j) || s.players[j].sentOff) continue;
+      if (j === i || isKeeper(j) || gone(s.players[j])) continue;
       const q = m.p[j];
       const qx = j === human || j === ball.owner ? s.players[j].pos.x : q.tx;
       const qz = j === human || j === ball.owner ? s.players[j].pos.z : q.tz;
@@ -466,7 +500,7 @@ function defend(
     st = s.config.teams[team].style;
   const b0 = team === 0 ? 0 : 11,
     o0 = team === 0 ? 11 : 0;
-  const human = s.controlled[team],
+  const human = humanOf(s, team),
     L = T.line;
 
   // ponto a pressionar: portador ou quem vai receber
@@ -486,6 +520,9 @@ function defend(
     }
   }
   const keeperHas = s.ball.held;
+  const own = s.ball.owner !== null ? s.players[s.ball.owner] : null;
+  const driving = own !== null && oppHasIt && !keeperHas && -own.vel.x * dir > 4 && bu < 22;
+  T.driving = driving;
   const counterPress = s.t - T.lostAt < 4 && st.pressao > 0.55;
 
   // presser e cobertura
@@ -500,10 +537,14 @@ function defend(
       cd = 1e9;
     for (let i = b0; i < b0 + 11; i++) {
       const p = s.players[i];
-      if (isKeeper(i) || p.sentOff || i === T.chaser || i === human) continue;
+      if (isKeeper(i) || gone(p) || i === T.chaser || i === human) continue;
       let d = hyp(p.pos.x + p.vel.x * 0.3 - cx, p.pos.z + p.vel.z * 0.3 - cz);
-      if ((p.pos.x - cx) * dir > 0.5) d += 2.5; // já foi ultrapassado
-      if (p.role === "ZAG" && bu > -20) d += 4; // zagueiro não sai da linha à toa
+      if (driving) {
+        // arrancada: vale quem fecha o caminho primeiro, não quem está mais perto
+        d = m.it[i] * 7 + ((p.pos.x - cx) * dir > 0.5 ? 5 : 0);
+        if (Math.abs(p.pos.z - cz) > 14) d += 3;
+      } else if ((p.pos.x - cx) * dir > 0.5) d += 2.5; // já foi ultrapassado
+      if (p.role === "ZAG" && bu > -20 && !driving) d += 4; // zagueiro não sai da linha à toa
       if (i === prev) d -= 2;
       else if (i === prevC) d -= 0.7;
       if (d < ad) {
@@ -517,7 +558,7 @@ function defend(
       }
     }
     const zone = lerp(6, 40, st.pressao) + (counterPress ? 25 : 0) + (lvl - 0.5) * 12;
-    const should = bu < zone || ad < 5;
+    const should = bu < zone || ad < 5 || driving;
     if (human !== null) {
       // time do humano: só contém, e apenas se o controlado estiver longe do lance
       const h = s.players[human];
@@ -533,7 +574,7 @@ function defend(
     }
     if (T.presser !== prev && T.presser >= 0)
       m.p[T.presser].engageAt =
-        s.t + reaction(s, team) + lerp(0.9, 0.15, lerp(st.pressao, lvl, 0.6));
+        s.t + reaction(s, team) + (driving ? 0.5 * clamp((0.75 - lvl) * 4, 0, 1) : lerp(0.9, 0.15, lerp(st.pressao, lvl, 0.6)));
   }
   if (T.chaser >= 0) m.p[T.chaser].job = "chase";
 
@@ -551,7 +592,8 @@ function defend(
     const gx = -HL * dir - cx,
       gz = -cz * 0.8,
       g = hyp(gx, gz) || 1;
-    const back = counterPress ? 3.8 : 6;
+    // dobra: perto do gol ou na arrancada, o segundo chega junto
+    const back = driving || bu < -24 ? lerp(4.2, 2.4, lvl) : counterPress ? 3.8 : 6;
     P.tx = cx + (gx / g) * Math.min(back, g * 0.6);
     P.tz = cz + (gz / g) * Math.min(back, g * 0.6);
   }
@@ -559,7 +601,7 @@ function defend(
   // marcação: do atacante mais perigoso para o menos
   const order: number[] = [];
   for (let j = o0; j < o0 + 11; j++)
-    if (!isKeeper(j) && !s.players[j].sentOff && j !== target) order.push(j);
+    if (!isKeeper(j) && !gone(s.players[j]) && j !== target) order.push(j);
   order.sort((p, q) => (s.players[p].pos.x - s.players[q].pos.x) * dir);
   for (const j of order) {
     const o = s.players[j];
@@ -572,7 +614,7 @@ function defend(
     for (let i = b0; i < b0 + 11; i++) {
       const p = s.players[i],
         P = m.p[i];
-      if (P.job !== "shape" || isKeeper(i) || p.sentOff || i === human || p.role === "ATA")
+      if (P.job !== "shape" || isKeeper(i) || gone(p) || i === human || p.role === "ATA")
         continue;
       if (isFwd(p) && !inBox) continue;
       const base = hyp(P.tx - o.pos.x, P.tz - o.pos.z);
@@ -643,7 +685,7 @@ function attack(s: MatchState, m: AIMemory, team: TeamId, bu: number, bv: number
   const lvl = clamp(s.aiLevel[team], 0, 1),
     st = s.config.teams[team].style;
   const b0 = team === 0 ? 0 : 11;
-  const human = s.controlled[team],
+  const human = humanOf(s, team),
     ball = s.ball;
   const side = bv >= 0 ? 1 : -1;
   if (T.chaser >= 0) m.p[T.chaser].job = "chase";
@@ -651,7 +693,7 @@ function attack(s: MatchState, m: AIMemory, team: TeamId, bu: number, bv: number
   T.cover = -1;
 
   const skip = (i: number): boolean =>
-    isKeeper(i) || i === human || i === ball.owner || i === T.chaser || s.players[i].sentOff;
+    isKeeper(i) || i === human || i === ball.owner || i === T.chaser || gone(s.players[i]);
   const crossing = Math.abs(bv) > 11 && bu > 14;
   const carrierReady = ball.owner !== null && !ball.held && s.t - m.ownerSince > 0.3;
 

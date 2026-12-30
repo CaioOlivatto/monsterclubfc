@@ -1,15 +1,28 @@
 // Núcleo da partida: cria o estado e avança um passo fixo de DT. Sem DOM, determinístico por semente.
 import { adaptLevel, createAIMemory, decide } from "./ai.ts";
 import { stepBall } from "./ball.ts";
+import { stepCard } from "./card.ts";
+import { stepChallenge, stepDuelPhase, stepSide } from "./duel.ts";
+import { coolAnger, resolveStrikes, startStrike, stepOut } from "./fight.ts";
 import { DIFFICULTY_LEVEL, DT } from "./constants.ts";
-import { helperCommand, humanCommand, newHuman, updateSwitch } from "./control.ts";
+import {
+  helperCommand,
+  humanCommand,
+  newHuman,
+  updateSwitch,
+  fightOverlay,
+  manual,
+} from "./control.ts";
 import { emit, getCtx, isRestart, LOCKED, setAction, setCtx } from "./ctx.ts";
 import type { Ctx, KeeperMem } from "./ctx.ts";
 import { FORMATIONS } from "./formations.ts";
-import { autoRestart, keeperCommand } from "./keeper.ts";
+import { fadeFire, newFury, startFire, stepFire, updateFury } from "./fury.ts";
+import { autoRestart, keeperCommand, steer } from "./keeper.ts";
 import { canReach, performKick } from "./kick.ts";
 import {
   bodyContact,
+  crossesBody,
+  gainBall,
   doSkill,
   dribble,
   handPos,
@@ -19,6 +32,7 @@ import {
   startTackle,
   tryControl,
 } from "./players.ts";
+import { newReferee, stepReferee } from "./referee.ts";
 import {
   checkBounds,
   FORCE_TAKE,
@@ -32,6 +46,7 @@ import {
   updateRestart,
 } from "./rules.ts";
 import type {
+  BodyZone,
   FormationId,
   HumanInput,
   MatchConfig,
@@ -41,11 +56,23 @@ import type {
   PlayerDef,
   PlayerState,
   Role,
+  StrikeLevel,
   TeamDef,
   TeamId,
   TeamStats,
 } from "./types.ts";
-import { angDiff, clamp, hyp, inOwnBox, mulberry, speedOf } from "./util.ts";
+import { distXZ, angDiff, clamp, hyp, gone, inOwnBox, mulberry, speedOf } from "./util.ts";
+import { inherited } from "./wounds.ts";
+
+/** entra lesionado: rende 50% em tudo. */
+function hurt(d: PlayerDef): PlayerDef {
+  if (!d.injured) return d;
+  const half = <T extends object>(o: T): T =>
+    Object.fromEntries(
+      Object.entries(o).map(([k, v]) => [k, Math.max(1, Math.round(v * 0.5))]),
+    ) as T;
+  return { ...d, attrs: half(d.attrs), fightAttrs: half(d.fightAttrs) };
+}
 
 export const EMPTY_INPUT: HumanInput = Object.freeze({
   moveX: 0,
@@ -60,6 +87,7 @@ export const EMPTY_INPUT: HumanInput = Object.freeze({
   shootDown: false,
   shootUp: false,
   skill: false,
+  strike: false,
   switchPlayer: false,
 });
 
@@ -110,6 +138,10 @@ const stats = (): TeamStats => ({
   reds: 0,
   saves: 0,
   tackles: 0,
+  strikes: 0,
+  strikesHit: 0,
+  duelsWon: 0,
+  knockouts: 0,
 });
 const keeperMem = (): KeeperMem => ({
   flight: -1,
@@ -135,7 +167,7 @@ export function createMatch(config: MatchConfig): MatchState {
         id: t * 11 + i,
         team: t,
         index: i,
-        def: defs[i],
+        def: hurt(defs[i]),
         role: sl.role,
         slot: { x: sl.x, z: sl.z },
         pos: v0(),
@@ -149,12 +181,28 @@ export function createMatch(config: MatchConfig): MatchState {
         sentOff: false,
         yellows: 0,
         touchCooldown: 0,
+        health: 1,
+        strikeCooldown: 0,
+        slow: 0,
+        outTime: 0,
+        knockouts: 0,
+        injury: null,
+        xpFootball: 0,
+        xpFight: 0,
+        wounds: inherited(defs[i], config.seed, t * 11 + i),
       }),
     );
   }
   const rng = mulberry(config.seed);
   const first: TeamId = rng() < 0.5 ? 0 : 1;
   const s: MatchState = {
+    duel: null,
+    anger: {},
+    challenge: null,
+    card: null,
+    referee: newReferee(),
+    fury: newFury(config.furyStart),
+    fightTarget: [null, null],
     config: { ...config, halfMinutes: clamp(config.halfMinutes || 4, 0.25, 45) },
     t: 0,
     phase: "kickoff",
@@ -207,6 +255,25 @@ export function createMatch(config: MatchConfig): MatchState {
     kickoffTeam: first,
     firstKickoff: first,
     placed: true,
+    lastZone: new Array<BodyZone>(22).fill("body"),
+    struck: new Array<number>(22).fill(9),
+    level: new Array<StrikeLevel>(22).fill(1),
+    lookUntil: 5,
+    watch: null,
+    beat: {},
+    guard: new Float64Array(22),
+    taken: n22(),
+    paid: {},
+    cardBack: "play",
+    cardLevel: 1,
+    cardHitAt: 0,
+    idle: 0,
+    fireSave: false,
+    hitAt: new Float64Array(484).fill(-99),
+    duelCd: 20,
+    accepted: false,
+    duel: null,
+    side: null,
   };
   setCtx(s, c);
   kickoff(s, c, first);
@@ -228,8 +295,8 @@ function gatherCommands(
 ): void {
   const live = s.phase === "play" || isRestart(s.phase);
   for (const t of [0, 1] as const) {
-    if (!s.config.human[t]) {
-      s.controlled[t] = null;
+    if (!manual(s, t)) {
+      if (!s.config.human[t]) s.controlled[t] = null;
       s.charge[t] = null;
       s.passTarget[t] = null;
       continue;
@@ -245,36 +312,64 @@ function gatherCommands(
   const helpers: (number | null)[] = [null, null];
   for (const t of [0, 1] as const) {
     const id = s.controlled[t];
-    if (!live || id === null) continue;
+    if (!live || id === null || !manual(s, t)) continue;
     let cmd = humanCommand(s, c, t, inputs[t] ?? EMPTY_INPUT);
     helpers[t] = c.human[t].helper;
     if (id === t * 11 && !cmd.kick) {
       // goleiro na mão do humano: reposição automática
       const k = keeperCommand(s, c, t, true);
-      if (k.kick) cmd = k;
+      if (k.kick) cmd = { ...cmd, ...k };
     }
     c.cmds[id] = cmd;
   }
   for (const p of s.players) {
-    if (p.sentOff || (live && s.controlled[p.team] === p.id)) continue;
-    c.cmds[p.id] =
-      p.index === 0
-        ? keeperCommand(s, c, p.team, false)
-        : helpers[p.team] === p.id
-          ? helperCommand(s, c, p)
-          : decide(s, p.id, c.mem);
+    if (gone(p)) c.cmds[p.id] = { moveX: 0, moveZ: 0, sprint: false };
+    else if (live && manual(s, p.team) && s.controlled[p.team] === p.id) continue;
+    else
+      c.cmds[p.id] =
+        p.index === 0
+          ? keeperCommand(s, c, p.team, false)
+          : helpers[p.team] === p.id
+            ? helperCommand(s, c, p)
+            : decide(s, p.id, c.mem);
   }
+  for (const t of [0, 1] as const)
+    if (s.config.human[t]) fightOverlay(s, c, t, inputs[t] ?? EMPTY_INPUT);
+  const ch = s.challenge;
+  if (ch && s.phase === "play") {
+    // quem chamou encara o rival em vez de sair correndo com o lance
+    const p = s.players[ch.from],
+      o = s.players[ch.to];
+    if (
+      !gone(p) &&
+      !gone(o) &&
+      s.ball.owner !== p.id &&
+      !(manual(s, p.team) && s.controlled[p.team] === p.id)
+    ) {
+      const far = Math.hypot(o.pos.x - p.pos.x, o.pos.z - p.pos.z) > 2.2;
+      const go = far ? steer(p, o.pos.x, o.pos.z, true) : { moveX: 0, moveZ: 0, sprint: false };
+      c.cmds[p.id] = { ...go, answer: c.cmds[p.id].answer };
+    }
+  }
+  const fire = s.fury?.active;
+  if (fire && s.phase === "play")
+    // na jogada de fogo, quem chuta e o goleiro só esperam
+    for (const id of [fire.player, fire.team === 0 ? 11 : 0])
+      c.cmds[id] = { moveX: 0, moveZ: 0, sprint: false };
   if (s.setPiece)
-    for (const p of s.players) if (!p.sentOff) c.cmds[p.id] = restartMove(s, p, c.cmds[p.id]);
+    for (const p of s.players) if (!gone(p)) c.cmds[p.id] = restartMove(s, p, c.cmds[p.id]);
 }
 
 /** pedido de chute: de primeira é imediato; com a bola dominada, gira o corpo antes (até ~0,2 s). */
 function requestKick(s: MatchState, c: Ctx, p: PlayerState, cmd: PlayerCommand): void {
   const k = cmd.kick!;
-  if (c.pending[p.id] || p.action === "stumble" || p.action === "slide" || p.action === "dive")
-    return;
+  if (c.pending[p.id] || LOCKED(p) || p.action === "strike") return;
   if (s.ball.owner !== p.id) {
-    if (canReach(s, p) && c.noTouch !== p.id && s.ball.owner === null) firstTime(s, c, p, k);
+    if (canReach(s, p) && c.noTouch !== p.id && s.ball.owner === null) {
+      // bola do lado errado do corpo: domina e contorna antes de bater
+      if (!crossesBody(s.ball.pos, p, k.dirX, k.dirZ)) firstTime(s, c, p, k);
+      else if (gainBall(s, c, p, false)) c.pending[p.id] = { cmd: k, at: s.t + 0.1 };
+    }
     return;
   }
   const a =
@@ -298,7 +393,10 @@ function firstTime(
     return;
   }
   if (c.pass && c.pass.team === p.team && c.pass.by !== p.id) {
-    if (c.pass.type !== "clear") s.stats[p.team].passesOk++;
+    if (c.pass.type !== "clear") {
+      s.stats[p.team].passesOk++;
+      s.players[c.pass.by].xpFootball += 1;
+    }
     c.assist = { by: c.pass.by, to: p.id };
   } else c.assist = null;
   c.poss = p.team;
@@ -307,8 +405,10 @@ function firstTime(
 
 function applyActions(s: MatchState, c: Ctx): void {
   for (const p of s.players) {
-    if (p.sentOff) continue;
+    if (gone(p)) continue;
     const cmd = c.cmds[p.id];
+    if (cmd.fireShot && startFire(s, c, p)) return;
+    if (cmd.strike) startStrike(s, c, p, cmd.strikeLevel ?? 1);
     if (cmd.skill) doSkill(s, c, p, cmd.skill.dirX, cmd.skill.dirZ);
     if (cmd.tackle && s.phase === "play") startTackle(s, c, p, cmd.tackle);
     if (cmd.dive && p.index === 0 && s.phase === "play" && !LOCKED(p) && s.ball.owner !== p.id) {
@@ -331,7 +431,11 @@ function applyActions(s: MatchState, c: Ctx): void {
         c.pending[p.id] = null;
         continue;
       }
-      if (s.t >= pend.at) {
+      const wait =
+        !s.ball.held &&
+        s.t < pend.at + 0.4 &&
+        crossesBody(s.ball.pos, p, pend.cmd.dirX, pend.cmd.dirZ);
+      if (s.t >= pend.at && !wait) {
         c.pending[p.id] = null;
         performKick(s, c, p, pend.cmd, null);
       }
@@ -339,16 +443,58 @@ function applyActions(s: MatchState, c: Ctx): void {
   }
 }
 
+/** rede de segurança: bola solta e parada não pode esperar ninguém; o mais próximo da IA vai buscar. */
+function fetchIdle(s: MatchState, c: Ctx): void {
+  const b = s.ball,
+    idle =
+      s.phase === "play" &&
+      !s.fury!.active &&
+      b.owner === null &&
+      !b.held &&
+      b.pos.y < 0.3 &&
+      Math.hypot(b.vel.x, b.vel.z) < 0.3;
+  c.idle = idle ? c.idle + DT : 0;
+  if (c.idle < 1.2) return;
+  let near: PlayerState | null = null,
+    nd = Infinity;
+  for (const p of s.players) {
+    if (gone(p) || c.noTouch === p.id || p.actionDur > 0) continue;
+    if (manual(s, p.team) && s.controlled[p.team] === p.id) continue;
+    const d = distXZ(p.pos, b.pos);
+    if (d < nd) {
+      nd = d;
+      near = p;
+    }
+  }
+  if (!near) return;
+  const l = nd || 1;
+  c.cmds[near.id] = {
+    moveX: (b.pos.x - near.pos.x) / l,
+    moveZ: (b.pos.z - near.pos.z) / l,
+    sprint: false,
+  };
+}
+
 function stepRestart(s: MatchState, c: Ctx): void {
   const free = updateRestart(s, c),
     sp = s.setPiece!;
+  if (sp.phase !== "throwIn") {
+    // o cobrador fica ao lado da bola parada, nunca em cima dela
+    const p = s.players[sp.taker],
+      d = distXZ(p.pos, s.ball.pos);
+    if (d < 0.4 && d > 1e-3) {
+      const k = Math.min(0.12, 0.4 - d) / d;
+      p.pos.x += (p.pos.x - s.ball.pos.x) * k;
+      p.pos.z += (p.pos.z - s.ball.pos.z) * k;
+    }
+  }
   if (!free) return;
   const t = s.players[sp.taker],
     cmd = c.cmds[t.id];
   let k = cmd.kick;
   if (k && sp.phase === "penalty") k = { ...k, type: "shot" };
   if (k && sp.phase === "throwIn" && k.type !== "long") k = { ...k, type: "short" };
-  const limit = WAITED[sp.phase] + (s.config.human[sp.team] ? FORCE_TAKE_HUMAN : FORCE_TAKE);
+  const limit = WAITED[sp.phase] + (manual(s, sp.team) ? FORCE_TAKE_HUMAN : FORCE_TAKE);
   if (k) performKick(s, c, t, k, sp.phase);
   else if (s.phaseTime > limit) autoRestart(s, c, t);
   else return;
@@ -375,9 +521,15 @@ function holdBall(s: MatchState, p: PlayerState): void {
     p.pos.x -= p.vel.x * 2 * DT;
     p.pos.z -= p.vel.z * 2 * DT;
   }
-  b.pos = handPos(p, p.action === "dive" ? 0.4 : 1.1);
-  const lim = 52.2;
-  b.pos.x = clamp(b.pos.x, -lim, lim);
+  // traz a bola às mãos em vez de teleportar
+  const h = handPos(p, p.action === "dive" ? 0.4 : 1.1);
+  h.x = clamp(h.x, -52.2, 52.2);
+  const dx = h.x - b.pos.x,
+    dy = h.y - b.pos.y,
+    dz = h.z - b.pos.z,
+    l = Math.sqrt(dx * dx + dy * dy + dz * dz),
+    k = l > 0 ? Math.min(1, ((7 + speedOf(p)) * DT) / l) : 0;
+  b.pos = { x: b.pos.x + dx * k, y: b.pos.y + dy * k, z: b.pos.z + dz * k };
   b.vel = { x: p.vel.x, y: 0, z: p.vel.z };
 }
 
@@ -389,10 +541,28 @@ export function stepMatch(s: MatchState, inputs: [HumanInput | null, HumanInput 
   if (s.phase === "goal" && s.phaseTime >= GOAL_TIME) kickoff(s, c, c.kickoffTeam);
   else if (s.phase === "halfTime" && s.phaseTime >= HALF_TIME) startSecondHalf(s, c);
 
+  if (s.phase === "card") {
+    stepCard(s, c, inputs);
+    return;
+  }
+  if (s.phase === "duel") {
+    stepReferee(s, c, c.duel?.d.center ?? null);
+    stepDuelPhase(s, c, inputs);
+    return;
+  }
   gatherCommands(s, c, inputs);
+  fetchIdle(s, c);
+  stepSide(s, c);
   for (const p of s.players) {
     if (p.sentOff) continue;
     p.actionTime += DT;
+    p.strikeCooldown = Math.max(0, p.strikeCooldown - DT);
+    p.slow = Math.max(0, p.slow - DT);
+    if (p.outTime > 0) {
+      stepOut(s, p);
+      continue;
+    }
+    if (gone(p)) continue; // luta no canto do lance
     p.touchCooldown = Math.max(0, p.touchCooldown - DT);
     c.skillCd[p.id] = Math.max(0, c.skillCd[p.id] - DT);
     c.tackleCd[p.id] = Math.max(0, c.tackleCd[p.id] - DT);
@@ -402,7 +572,7 @@ export function stepMatch(s: MatchState, inputs: [HumanInput | null, HumanInput 
       (p.action === "hold" && !holding) ||
       (p.action === "celebrate" && s.phase !== "goal")
     )
-      setAction(p, "idle", 0);
+      setAction(p, p.action === "down" ? "getup" : "idle", p.action === "down" ? 0.45 : 0);
     movePlayer(s, c, p, c.cmds[p.id]);
     if (p.actionDur === 0 && p.action !== "hold" && p.action !== "celebrate") {
       const a = speedOf(p) > 0.4 ? "run" : "idle";
@@ -410,10 +580,14 @@ export function stepMatch(s: MatchState, inputs: [HumanInput | null, HumanInput 
     }
   }
   integratePlayers(s);
+  stepReferee(s, c);
+  updateFury(s);
 
   if (s.setPiece) stepRestart(s, c);
+  else if (s.phase === "play" && s.fury!.active) stepFire(s, c);
   else if (s.phase === "play") {
     resolveTackles(s, c);
+    if (s.phase === "play") resolveStrikes(s, c);
     if (s.phase === "play") applyActions(s, c);
     if (s.phase === "play") {
       if (b.owner !== null) {
@@ -440,9 +614,12 @@ export function stepMatch(s: MatchState, inputs: [HumanInput | null, HumanInput 
     stepBall(b, DT, {
       onNet: (v) => emit(s, c, { type: "net", power: clamp(v / 25, 0, 1), pos: { ...b.pos } }),
     });
+  if (s.phase !== "play") fadeFire(s);
 
   if (s.phase === "play" && c.poss !== null) s.stats[c.poss].possession += DT;
-  updateClock(s, c);
+  coolAnger(s);
+  if (!s.fury!.active) stepChallenge(s, c);
+  if ((s.phase as string) !== "duel") updateClock(s, c);
   if (s.config.adaptive)
     for (const t of [0, 1] as const) {
       if (!s.config.human[t] && s.config.human[t === 0 ? 1 : 0])

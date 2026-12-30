@@ -13,6 +13,10 @@ export interface MatchSettings {
   quality: QualityId;
   volume: number;
   muted: boolean;
+  /** "fight": o time joga sozinho e você comanda a luta. */
+  humanMode: "fight" | "full";
+  /** respingos, cortes e manchas de sangue. */
+  blood: boolean;
 }
 const KEY = "monster-club-futebol:ajustes";
 export const DEFAULTS: MatchSettings = {
@@ -25,6 +29,8 @@ export const DEFAULTS: MatchSettings = {
   quality: "auto",
   volume: 0.7,
   muted: false,
+  humanMode: "fight",
+  blood: true,
 };
 export const DIFFICULTIES: { id: Difficulty; label: string }[] = [
   { id: "facil", label: "Fácil" },
@@ -60,6 +66,8 @@ export function loadSettings(): MatchSettings {
       quality: QUALITIES.some((x) => x.id === s.quality) ? s.quality! : d.quality,
       volume: typeof s.volume === "number" ? Math.max(0, Math.min(1, s.volume)) : d.volume,
       muted: !!s.muted,
+      humanMode: s.humanMode === "full" ? "full" : "fight",
+      blood: s.blood ?? d.blood,
     };
   } catch {
     return { ...DEFAULTS, formations: [...DEFAULTS.formations] };
